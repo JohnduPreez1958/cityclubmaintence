@@ -315,3 +315,11 @@ body.navtop .toast { bottom: 24px; }
 .cblock.dragging, .cchip.dragging { opacity: .35; }
 .ghost { z-index: 50; pointer-events: none; opacity: .92; box-shadow: 0 8px 20px rgba(0,0,0,.25); border-radius: 8px; cursor: grabbing; }
 .cbody.droptarget { background: #fbf3e2; outline: 2px dashed var(--gold); outline-offset: -2px; }
+
+/* several photos when reporting; missing items */
+.photo-pick.multi { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pthumb { position: relative; }
+.pthumb img { height: 72px; width: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; }
+.pthumb button { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: #222; color: #fff; font-size: 12px; cursor: pointer; }
+.card.miss { border-left: 5px solid #c0954a; }
+.card.miss.done { opacity: .7; border-left-color: #3b8b5a; }

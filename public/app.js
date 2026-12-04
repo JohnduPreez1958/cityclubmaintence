@@ -250,12 +250,15 @@ function defaultTab() {
 }
 async function loadJobs() {
   const { jobs } = await api("jobs");
-  state.jobs = jobs;
+  // missing items (kettle, iron…) go to a supervisor, so they stay out of the maintenance plan
+  state.missing = jobs.filter((j) => j.category === "missing");
+  state.jobs = jobs.filter((j) => j.category !== "missing");
 }
 
 // simple line icons for the bottom menu bar
 const svg = (d) => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const ICON = {
+  missing: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h11l-1 11H7z"/><path d="M17 10h1.5a2.5 2.5 0 0 1 0 5H16.5"/><path d="M9 4.5c0 1 1 1 1 2M12 4.5c0 1 1 1 1 2"/></svg>',
   calendar: svg('<rect x="3" y="4.5" width="18" height="16" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="M7.5 13.5h3v3h-3z"/>'),
   jobs: svg('<path d="M14.7 6.3a4 4 0 0 0-5.3 5.3L3 18l3 3 6.4-6.4a4 4 0 0 0 5.3-5.3l-2.6 2.6-2.4-.6-.6-2.4z"/>'),
   planner: svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'),
@@ -322,7 +325,8 @@ function render() {
   const tabs = [];
   if (r === "manager") {
     tabs.push(["calendar", ICON.calendar, "Calendar"], ["all", ICON.jobs, "Jobs", unassignedN], ["report", ICON.plus, "Report"],
-      ["planner", ICON.planner, "Planner", state.advice.moves.length], ["planned", ICON.planned, "Planned"], ["daily", ICON.reports, "Reports"]);
+      ["planner", ICON.planner, "Planner", state.advice.moves.length], ["missing", ICON.missing, "Missing items", (state.missing || []).filter((j) => j.status !== "done").length],
+      ["planned", ICON.planned, "Planned"], ["daily", ICON.reports, "Reports"]);
   } else if (r === "handyman") {
     tabs.push(["mine", ICON.jobs, "My jobs", state.jobs.filter((j) => isActive(j) && j.assignee === state.user.team).length], ["report", ICON.plus, "Report"]);
   } else {
@@ -337,6 +341,7 @@ function render() {
   document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => { state.tab = b.dataset.tab; render(); window.scrollTo(0, 0); }));
 
   if (state.tab === "report") return renderReport();
+  if (state.tab === "missing" && r === "manager") return renderMissing();
   if (state.tab === "mine") return renderMine();
   if (state.tab === "status") return renderStatus();
   if (state.tab === "planner") return renderPlanner();
@@ -358,7 +363,7 @@ function loginView() {
 
 // ---------- report form
 function freshForm() {
-  return { building: state.form?.building || "", room: "", category: "", blocking: null, description: "", photo: null, preview: null, assignee: undefined };
+  return { building: state.form?.building || "", room: "", category: "", blocking: null, description: "", photos: [], assignee: undefined, supervisor: "" };
 }
 function renderReport() {
   if (!state.form) state.form = freshForm();
@@ -367,6 +372,8 @@ function renderReport() {
   const suggested = f.building && f.category ? suggest(f.building, f.category) : undefined;
   const assignee = f.assignee !== undefined ? f.assignee : suggested;
   const isMgr = state.user.role === "manager";
+  const missing = f.category === "missing";
+  f.photos = f.photos || [];
 
   $("#app").innerHTML = `
     <h2>Report a problem</h2>
@@ -379,24 +386,28 @@ function renderReport() {
     <label class="f">What is broken?</label>
     <div class="grid2">${cfg.categories.map((c) => `<button type="button" class="opt ${f.category === c.id ? "on" : ""}" data-c="${c.id}">${esc(c.label)}</button>`).join("")}</div>
 
-    <label class="f">Can the room still be sold?</label>
+    ${missing ? "" : `<label class="f">Can the room still be sold?</label>
     <div class="yn">
       <button type="button" class="opt good ${f.blocking === false ? "on" : ""}" data-y="0">Yes, it can</button>
       <button type="button" class="opt bad ${f.blocking === true ? "on" : ""}" data-y="1">No, it's out of order</button>
+    </div>`}
+
+    <label class="f" for="desc">${missing ? "Which item is missing?" : "Describe the problem"}</label>
+    <textarea id="desc" class="t" placeholder="${missing ? "e.g. kettle, iron, hairdryer, TV remote" : "What did you see? Anything the handyman should know?"}" maxlength="1000">${esc(f.description)}</textarea>
+
+    <label class="f">Photos ${missing ? "(optional)" : "(at least 1, up to 5)"}</label>
+    <div class="photo-pick multi">
+      ${f.photos.map((p, i) => `<span class="pthumb"><img src="${p.preview}" alt=""><button type="button" data-rm="${i}" title="Remove">✕</button></span>`).join("")}
+      ${f.photos.length < 5 ? `<label class="btn light small" for="photo">${f.photos.length ? "+ Add another photo" : "Take or add photo"}</label>
+      <input id="photo" type="file" accept="image/*" capture="environment" class="hidden">` : ""}
+      <span id="photoMsg" class="muted">${f.photos.length ? `${f.photos.length} of 5` : ""}</span>
     </div>
 
-    <label class="f" for="desc">Describe the problem</label>
-    <textarea id="desc" class="t" placeholder="What did you see? Anything the handyman should know?" maxlength="1000">${esc(f.description)}</textarea>
-
-    <label class="f">Photo</label>
-    <div class="photo-pick">
-      ${f.preview ? `<img src="${f.preview}" alt="">` : ""}
-      <label class="btn light small" for="photo">${f.preview ? "Change photo" : "Take or add photo"}</label>
-      <input id="photo" type="file" accept="image/*" capture="environment" class="hidden">
-      <span id="photoMsg" class="muted"></span>
-    </div>
-
-    ${f.building && f.category ? `<div class="goes-to">
+    ${missing ? `<div class="goes-to"><b>Supervisor to replace it:</b>
+      <select id="supervisor" class="t" style="margin-top:6px"><option value="">Any supervisor</option>
+        ${(cfg.supervisors || []).map((n) => `<option ${f.supervisor === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
+      <div class="muted small-note" style="margin-top:6px">Missing items go to a supervisor, not the maintenance team.</div></div>`
+    : f.building && f.category ? `<div class="goes-to">
       ${isMgr ? `<b>Send to:</b> <select id="assignee" class="t" style="margin-top:6px">
           <option value="">Not assigned yet</option>
           ${cfg.team.map((t) => `<option value="${t.id}" ${assignee === t.id ? "selected" : ""}>${esc(t.name)}${t.id === suggested ? " (suggested)" : ""}</option>`).join("")}
@@ -419,7 +430,9 @@ function renderReport() {
   }));
   document.querySelectorAll("[data-y]").forEach((b) => (b.onclick = () => { keep(); f.blocking = b.dataset.y === "1"; renderReport(); }));
   if ($("#assignee")) $("#assignee").onchange = (e) => { keep(); f.assignee = e.target.value || null; };
-  $("#photo").onchange = async (e) => {
+  if ($("#supervisor")) $("#supervisor").onchange = (e) => { keep(); f.supervisor = e.target.value; };
+  document.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { keep(); f.photos.splice(+b.dataset.rm, 1); renderReport(); }));
+  if ($("#photo")) $("#photo").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     keep();
@@ -427,8 +440,7 @@ function renderReport() {
     $("#send").disabled = true;
     try {
       const { key, dataUrl } = await uploadPhoto(file);
-      f.photo = key;
-      f.preview = dataUrl;
+      f.photos.push({ key, preview: dataUrl });
       renderReport();
     } catch (err) {
       $("#photoMsg").textContent = err.message;
@@ -441,13 +453,17 @@ function renderReport() {
     if (!f.building) return (errEl.textContent = "Choose the building.");
     if (!f.room.trim()) return (errEl.textContent = "Enter the room number or area.");
     if (!f.category) return (errEl.textContent = "Choose what is broken.");
+    if (missing) f.blocking = false;
     if (f.blocking === null) return (errEl.textContent = "Say whether the room can still be sold.");
+    if (missing && !f.description.trim()) return (errEl.textContent = "Say which item is missing.");
+    if (!missing && !f.photos.length && !isMgr) return (errEl.textContent = "Add at least one photo of the problem.");
     $("#send").disabled = true;
     try {
-      const body = { building: f.building, room: f.room, category: f.category, blocking: f.blocking, description: f.description, photo: f.photo };
-      if (isMgr) body.assignee = assignee || "";
+      const body = { building: f.building, room: f.room, category: f.category, blocking: f.blocking, description: f.description, photos: f.photos.map((p) => p.key) };
+      if (missing) body.supervisor = f.supervisor;
+      else if (isMgr) body.assignee = assignee || "";
       const { job } = await api("jobs", { method: "POST", body });
-      state.jobs.unshift(job);
+      if (job.category === "missing") (state.missing = state.missing || []).unshift(job); else state.jobs.unshift(job);
       state.form = null;
       renderSent(job);
     } catch (err) {
@@ -507,7 +523,7 @@ function jobCard(j) {
     </div>
     ${j.description ? `<div class="desc">${esc(j.description)}</div>` : ""}
     ${j.photo || j.afterPhoto ? `<div class="thumbs">
-      ${j.photo ? `<img src="${photoUrl(j.photo)}" data-full="${photoUrl(j.photo)}" alt="Problem photo" loading="lazy">` : ""}
+      ${(j.photos && j.photos.length ? j.photos : [j.photo]).filter(Boolean).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="Problem photo" loading="lazy">`).join("")}
       ${j.afterPhoto ? `<img src="${photoUrl(j.afterPhoto)}" data-full="${photoUrl(j.afterPhoto)}" alt="After photo" loading="lazy">` : ""}
     </div>` : ""}
     <div class="meta">Reported by ${esc(j.createdBy)}${j.status === "done" ? ` · fixed by ${esc(j.doneBy)} ${ago(j.doneAt)}` : ""}</div>
@@ -528,7 +544,8 @@ function wireCards() {
 
 async function doUpdate(job, body) {
   const { job: updated } = await api(`jobs/${job.id}/update`, { method: "POST", body });
-  state.jobs = state.jobs.map((j) => (j.id === updated.id ? updated : j));
+  if (updated.category === "missing") state.missing = state.missing.map((j) => (j.id === updated.id ? updated : j));
+  else state.jobs = state.jobs.map((j) => (j.id === updated.id ? updated : j));
   render();
 }
 
@@ -669,7 +686,7 @@ function handyCard(j, opts = {}) {
       <span class="badge b-time">~${fmtH(jobMins(j))}</span>
     </div>
     ${j.description ? `<div class="desc">${esc(j.description)}</div>` : ""}
-    ${j.photo ? `<div class="thumbs"><img src="${photoUrl(j.photo)}" data-full="${photoUrl(j.photo)}" alt="Problem photo" loading="lazy"></div>` : ""}
+    ${j.photo ? `<div class="thumbs">${(j.photos && j.photos.length ? j.photos : [j.photo]).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="Problem photo" loading="lazy">`).join("")}</div>` : ""}
     ${primary}
     ${more}
   </div>`;
@@ -804,8 +821,9 @@ function renderPlanner() {
 function renderStatus() {
   const active = state.jobs.filter(isActive).sort(byPriority);
   const done = state.jobs.filter((j) => !isActive(j)).sort((a, b) => b.doneAt - a.doneAt).slice(0, 15);
-  $("#app").innerHTML = `<h2>Job status</h2>${list(active, "No open jobs.")}${done.length ? `<h3>Recently fixed</h3>${list(done, "")}` : ""}`;
-  wireCards();
+  const miss = (state.missing || []).filter((j) => j.status !== "done");
+  $("#app").innerHTML = `<h2>Job status</h2>${list(active, "No open jobs.")}${miss.length ? `<h3>Missing items to replace</h3>${miss.map(missingCard).join("")}` : ""}${done.length ? `<h3>Recently fixed</h3>${list(done, "")}` : ""}`;
+  wireCards(); wireMissThumbs();
 }
 
 function renderAll() {
@@ -970,7 +988,7 @@ async function renderDaily() {
   if (!state.reportDate) state.reportDate = ymd(new Date());
   if (!state.allJobs) {
     $("#app").innerHTML = `<p class="muted center pad">Loading report…</p>`;
-    try { state.allJobs = (await api("jobs?all=1")).jobs; } catch (e) { $("#app").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    try { state.allJobs = (await api("jobs?all=1")).jobs.filter((j) => j.category !== "missing"); } catch (e) { $("#app").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     if (state.tab !== "daily") return;
   }
   const [y, mo, da] = state.reportDate.split("-").map(Number);
@@ -1425,3 +1443,51 @@ setInterval(async () => {
 }, 60000);
 
 start();
+
+
+// ---------- missing items (kettle, iron…): replaced by a supervisor
+function missingCard(j, mgr) {
+  const sups = state.config.supervisors || [];
+  return `<div class="card miss ${j.status === "done" ? "done" : ""}"><div class="head"><div><div class="where">${esc(j.building)} · ${esc(j.room)}</div>
+      <div class="what">${esc(j.description || "Missing item")}</div></div>
+      <div class="muted" style="font-size:13px">${ago(j.createdAt)}</div></div>
+    <div class="badges">${j.status === "done" ? `<span class="badge b-done">Replaced ${ago(j.doneAt)} by ${esc(j.doneBy)}</span>` : j.supervisor ? `<span class="badge b-who">${esc(j.supervisor)}</span>` : `<span class="badge b-none">No supervisor yet</span>`}</div>
+    ${(j.photos || []).length ? `<div class="thumbs">${j.photos.map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="" loading="lazy">`).join("")}</div>` : ""}
+    <div class="meta">Reported by ${esc(j.createdBy)}${j.doneNote ? ` · “${esc(j.doneNote)}”` : ""}</div>
+    ${mgr && j.status !== "done" ? `<div class="row wrap" style="margin-top:8px">
+      <select class="t" data-sup="${j.id}" style="max-width:200px"><option value="">Any supervisor</option>${sups.map((n) => `<option ${j.supervisor === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
+      <button class="btn green small" data-rep="${j.id}">Replaced</button></div>` : ""}</div>`;
+}
+function renderMissing() {
+  const me = state.user.name;
+  const all = state.missing || [];
+  const open = all.filter((j) => j.status !== "done");
+  const filter = state.missFilter || "mine";
+  const shown = filter === "mine" ? open.filter((j) => j.supervisor === me || !j.supervisor) : open;
+  const weekAgo = Date.now() - 7 * 864e5;
+  const done = all.filter((j) => j.status === "done" && j.doneAt > weekAgo).sort((a, b) => b.doneAt - a.doneAt);
+  $("#app").innerHTML = `<h2>Missing items</h2>
+    <p class="muted">Kettles, irons, remotes and other items missing from rooms. They go to a supervisor to replace — not to the maintenance team.</p>
+    <div class="chips" style="margin:8px 0 12px"><button class="chip ${filter === "mine" ? "on" : ""}" data-mf="mine">Mine (${open.filter((j) => j.supervisor === me || !j.supervisor).length})</button><button class="chip ${filter === "all" ? "on" : ""}" data-mf="all">All open (${open.length})</button></div>
+    ${shown.length ? shown.sort((a, b) => a.createdAt - b.createdAt).map((j) => missingCard(j, true)).join("") : `<div class="empty">Nothing missing${filter === "mine" ? " for you" : ""}.</div>`}
+    <button class="btn light" id="missNew" style="margin-top:10px">+ Report a missing item</button>
+    ${done.length ? `<h3>Replaced this week</h3>${done.map((j) => missingCard(j, false)).join("")}` : ""}`;
+  document.querySelectorAll("[data-mf]").forEach((b) => (b.onclick = () => { state.missFilter = b.dataset.mf; renderMissing(); }));
+  $("#missNew").onclick = () => { state.form = { ...freshForm(), category: "missing", blocking: false }; state.tab = "report"; render(); };
+  document.querySelectorAll("[data-sup]").forEach((sel) => (sel.onchange = async () => {
+    const j = all.find((x) => x.id === sel.dataset.sup);
+    try { await doUpdate(j, { action: "supervisor", supervisor: sel.value }); toast(sel.value ? `Given to ${sel.value}` : "Supervisor removed"); } catch (e) { toast(e.message); }
+  }));
+  document.querySelectorAll("[data-rep]").forEach((b) => (b.onclick = () => {
+    const j = all.find((x) => x.id === b.dataset.rep);
+    openSheet(`<h2>Replaced</h2><p class="muted">${esc(j.building)} ${esc(j.room)} · ${esc(j.description)}</p>
+      <label class="f" for="rpNote">Note (optional, e.g. "new kettle from store")</label><input id="rpNote" class="t" maxlength="200">
+      <div class="row" style="margin-top:12px"><button class="btn light" data-close>Cancel</button><button class="btn green" id="rpOk">Mark replaced</button></div>`, (s) => {
+      s.querySelector("#rpOk").onclick = async () => { try { await doUpdate(j, { action: "done", note: s.querySelector("#rpNote").value }); $("#sheet").classList.add("hidden"); toast("Marked replaced"); } catch (e) { toast(e.message); } };
+    });
+  }));
+  wireMissThumbs();
+}
+function wireMissThumbs() {
+  document.querySelectorAll(".card.miss img[data-full]").forEach((img) => (img.onclick = () => openSheet(`<img class="full" src="${img.dataset.full}" alt=""><p></p><button class="btn block light" data-close>Close</button>`)));
+}
