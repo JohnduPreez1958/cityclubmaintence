@@ -395,7 +395,7 @@ function renderReport() {
     <label class="f" for="desc">${missing ? "Which item is missing?" : "Describe the problem"}</label>
     <textarea id="desc" class="t" placeholder="${missing ? "e.g. kettle, iron, hairdryer, TV remote" : "What did you see? Anything the handyman should know?"}" maxlength="1000">${esc(f.description)}</textarea>
 
-    <label class="f">Photos ${missing ? "(optional)" : "(at least 1, up to 5)"}</label>
+    <label class="f">Photos <span style="color:var(--red)">(at least 1, up to 5)</span></label>
     <div class="photo-pick multi">
       ${f.photos.map((p, i) => `<span class="pthumb"><img src="${p.preview}" alt=""><button type="button" data-rm="${i}" title="Remove">✕</button></span>`).join("")}
       ${f.photos.length < 5 ? `<label class="btn light small" for="photo">${f.photos.length ? "+ Add another photo" : "Take or add photo"}</label>
@@ -456,7 +456,7 @@ function renderReport() {
     if (missing) f.blocking = false;
     if (f.blocking === null) return (errEl.textContent = "Say whether the room can still be sold.");
     if (missing && !f.description.trim()) return (errEl.textContent = "Say which item is missing.");
-    if (!missing && !f.photos.length && !isMgr) return (errEl.textContent = "Add at least one photo of the problem.");
+    if (!f.photos.length) return (errEl.textContent = missing ? "Add a photo of where the item is missing." : "Add at least one photo of the problem.");
     $("#send").disabled = true;
     try {
       const body = { building: f.building, room: f.room, category: f.category, blocking: f.blocking, description: f.description, photos: f.photos.map((p) => p.key) };
@@ -577,7 +577,7 @@ async function onAction(job, act) {
     }
     if (act === "done") {
       let after = null;
-      const needPhoto = state.user.role !== "manager";
+      const needPhoto = true; // a photo of the fix is always needed
       return openSheet(`<h2>Mark as fixed</h2><p class="muted">${esc(job.building)} · ${esc(job.room)} — ${esc(catLabel(job.category))}</p>
         <label class="f" for="doneNote">What did you do? (optional)</label>
         <textarea id="doneNote" class="t" placeholder="e.g. replaced the tap washer"></textarea>
@@ -1452,7 +1452,7 @@ function missingCard(j, mgr) {
       <div class="what">${esc(j.description || "Missing item")}</div></div>
       <div class="muted" style="font-size:13px">${ago(j.createdAt)}</div></div>
     <div class="badges">${j.status === "done" ? `<span class="badge b-done">Replaced ${ago(j.doneAt)} by ${esc(j.doneBy)}</span>` : j.supervisor ? `<span class="badge b-who">${esc(j.supervisor)}</span>` : `<span class="badge b-none">No supervisor yet</span>`}</div>
-    ${(j.photos || []).length ? `<div class="thumbs">${j.photos.map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="" loading="lazy">`).join("")}</div>` : ""}
+    ${(j.photos || []).length || j.afterPhoto ? `<div class="thumbs">${(j.photos || []).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="" loading="lazy">`).join("")}${j.afterPhoto ? `<img src="${photoUrl(j.afterPhoto)}" data-full="${photoUrl(j.afterPhoto)}" alt="Replaced" loading="lazy">` : ""}</div>` : ""}
     <div class="meta">Reported by ${esc(j.createdBy)}${j.doneNote ? ` · “${esc(j.doneNote)}”` : ""}</div>
     ${mgr && j.status !== "done" ? `<div class="row wrap" style="margin-top:8px">
       <select class="t" data-sup="${j.id}" style="max-width:200px"><option value="">Any supervisor</option>${sups.map((n) => `<option ${j.supervisor === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
@@ -1481,9 +1481,20 @@ function renderMissing() {
   document.querySelectorAll("[data-rep]").forEach((b) => (b.onclick = () => {
     const j = all.find((x) => x.id === b.dataset.rep);
     openSheet(`<h2>Replaced</h2><p class="muted">${esc(j.building)} ${esc(j.room)} · ${esc(j.description)}</p>
+      <label class="f">Photo of the replaced item <span style="color:var(--red)">(required)</span></label>
+      <div class="photo-pick"><img id="rpImg" class="hidden" alt="" style="height:72px;border-radius:8px">
+        <label class="btn light small" for="rpCam">Take or add photo</label>
+        <input id="rpCam" type="file" accept="image/*" capture="environment" class="hidden"><span id="rpMsg" class="muted"></span></div>
       <label class="f" for="rpNote">Note (optional, e.g. "new kettle from store")</label><input id="rpNote" class="t" maxlength="200">
-      <div class="row" style="margin-top:12px"><button class="btn light" data-close>Cancel</button><button class="btn green" id="rpOk">Mark replaced</button></div>`, (s) => {
-      s.querySelector("#rpOk").onclick = async () => { try { await doUpdate(j, { action: "done", note: s.querySelector("#rpNote").value }); $("#sheet").classList.add("hidden"); toast("Marked replaced"); } catch (e) { toast(e.message); } };
+      <div class="row" style="margin-top:12px"><button class="btn light" data-close>Cancel</button><button class="btn green" id="rpOk" disabled>Mark replaced</button></div>`, (s) => {
+      let photo = null;
+      s.querySelector("#rpCam").onchange = async (e) => {
+        const file = e.target.files[0]; if (!file) return;
+        s.querySelector("#rpMsg").textContent = "Uploading…";
+        try { const { key, dataUrl } = await uploadPhoto(file); photo = key; const im = s.querySelector("#rpImg"); im.src = dataUrl; im.classList.remove("hidden"); s.querySelector("#rpMsg").textContent = ""; s.querySelector("#rpOk").disabled = false; }
+        catch (er) { s.querySelector("#rpMsg").textContent = er.message; }
+      };
+      s.querySelector("#rpOk").onclick = async () => { try { await doUpdate(j, { action: "done", note: s.querySelector("#rpNote").value, afterPhoto: photo }); $("#sheet").classList.add("hidden"); toast("Marked replaced"); } catch (e) { toast(e.message); } };
     });
   }));
   wireMissThumbs();
