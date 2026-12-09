@@ -82,15 +82,18 @@ Who can be given which kind of job is set in `lib/config.mjs` (`can:`); the work
 
 ## Who a new job goes to
 
-The manager can change the assignment at any time.
+Every repair gets a default person straight away; the manager can change it at any time (on the report form or on the job).
 
-- Albert, Wex → **Paul**
-- Hotel Bruxelles, Port View, Braemar → **Kabos**
-- City Club, Milner, York, Plein → **Dadou**
-- Paint, silicone or walls (any building) → **Pathy**
-- No power / electrical fault (any building) → **Kabos**
-- Leaks and burst pipes at Albert or Wex → **Dadou** (Paul only does minor plumbing)
-- City Club Signature, City Club Reserve, Tall Tree → **not assigned**: the manager picks someone
+1. **The building's usual person**, if they can do that kind of job and it is not their day off:
+   - Albert, Wex → **Paul**
+   - Hotel Bruxelles, Port View, Braemar, Laundry → **Kabos**
+   - City Club, Milner, York, Plein → **Dadou**
+2. **Otherwise** — another building (City Club Signature, City Club Reserve, Tall Tree, Argyle, Harbour View, Riverlands), a job the usual person can't do, or their day off — it goes to **whoever can do that kind of job, isn't off today and has the fewest open jobs**. On a tie: leaks and geysers prefer **Dadou**, then team order (Paul, Kabos, Dadou, Pathy).
+   - Paint, silicone or walls → only **Pathy** can, so always Pathy
+   - No power / electrical fault → only **Kabos** can, so always Kabos
+3. Missing items still go to a supervisor, not the maintenance team.
+
+Planned (recurring) jobs use the same rule when they fall due, unless a person was set on the planned job.
 
 To change these rules, or add a building or a person, edit `lib/config.mjs`.
 

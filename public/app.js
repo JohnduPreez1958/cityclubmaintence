@@ -60,12 +60,20 @@ const isActive = (j) => j.status !== "done";
 const byPriority = (a, b) => (b.blocking - a.blocking) || (a.createdAt - b.createdAt);
 
 function suggest(building, cat) {
-  // mirrors lib/config.mjs suggestAssignee
-  if (cat === "paint") return "pathy";
-  if (cat === "power") return "kabos";
-  const local = state.config.team.find((t) => t.buildings.includes(building));
-  if ((cat === "water" || cat === "geyser") && local && local.id === "paul") return "dadou";
-  return local ? local.id : null;
+  // mirrors lib/config.mjs suggestAssignee: the building's usual person if they can do it and aren't off,
+  // otherwise whoever can do it, isn't off today and has the fewest open jobs
+  if (cat === "missing") return null;
+  const team = state.config.team, wd = new Date().getDay();
+  const off = new Set(team.filter((t) => dayOffOf(t.id) === wd).map((t) => t.id));
+  const open = {}; for (const j of state.jobs || []) if (j.status !== "done" && j.assignee) open[j.assignee] = (open[j.assignee] || 0) + 1;
+  const able = team.filter((t) => !t.external && (t.can || []).includes(cat));
+  if (!able.length) return null;
+  const local = able.find((t) => t.buildings.includes(building) && !off.has(t.id));
+  if (local) return local.id;
+  const pool = able.filter((t) => !off.has(t.id)).length ? able.filter((t) => !off.has(t.id)) : able;
+  const pref = ((state.config.categories || []).find((c) => c.id === cat) || {}).prefer || [];
+  const rank = (t) => (pref.includes(t.id) ? pref.indexOf(t.id) : 99);
+  return pool.slice().sort((x, y) => (open[x.id] || 0) - (open[y.id] || 0) || rank(x) - rank(y) || team.indexOf(x) - team.indexOf(y))[0].id;
 }
 
 // ---------- day planning
@@ -447,7 +455,7 @@ function renderReport() {
           <option value="">Not assigned yet</option>
           ${cfg.team.map((t) => `<option value="${t.id}" ${assignee === t.id ? "selected" : ""}>${esc(t.name)}${t.id === suggested ? " (suggested)" : ""}</option>`).join("")}
         </select>`
-        : assignee ? `This will go to <b>${esc(teamName(assignee))}</b>.` : `A manager will choose who fixes this.`}
+        : assignee ? `This will go to <b>${esc(teamName(assignee))}</b>. A manager can change it.` : `A manager will choose who fixes this.`}
     </div>` : ""}
 
     <p id="formErr" style="color:var(--red);min-height:1.2em;margin:12px 4px"></p>
@@ -532,7 +540,7 @@ function renderSent(job) {
     <div class="tick">✓</div>
     <h2>Report sent</h2>
     <p>${esc(job.building)} · ${esc(job.room)} — ${esc(catLabel(job.category))}</p>
-    <p>${who ? `It's on <b>${esc(who)}</b>'s job list.` : "A manager will assign it."}</p>
+    <p>${who ? `It's on <b>${esc(who)}</b>'s job list. A manager can move it if needed.` : "A manager will assign it."}</p>
     <div class="row" style="max-width:420px;margin:20px auto 0">
       <a class="btn green" style="text-decoration:none;text-align:center" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Also send on WhatsApp</a>
       <button class="btn light" id="another">Report another</button>
