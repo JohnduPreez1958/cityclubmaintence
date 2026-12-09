@@ -54,6 +54,7 @@ function ago(ts) {
 }
 const teamName = (id) => (state.config.team.find((t) => t.id === id) || {}).name;
 const catLabel = (id) => (state.config.categories.find((c) => c.id === id) || {}).label || id;
+const videoUrl = (key) => `/api/videos/${encodeURIComponent(key)}?t=${encodeURIComponent(state.token)}`;
 const photoUrl = (key) => `/api/photos/${encodeURIComponent(key)}?t=${encodeURIComponent(state.token)}`;
 const isActive = (j) => j.status !== "done";
 const byPriority = (a, b) => (b.blocking - a.blocking) || (a.createdAt - b.createdAt);
@@ -219,6 +220,32 @@ async function compressPhoto(file) {
   URL.revokeObjectURL(img.src);
   return c.toDataURL("image/jpeg", 0.72);
 }
+// how long a video is (0 if the phone's browser can't tell)
+function videoSeconds(file) {
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    const done = (n) => { URL.revokeObjectURL(v.src); resolve(n); };
+    v.onloadedmetadata = () => done(isFinite(v.duration) ? v.duration : 0);
+    v.onerror = () => done(0);
+    setTimeout(() => done(0), 5000);
+    v.src = URL.createObjectURL(file);
+  });
+}
+// sends a video in 4 MB pieces, so big phone videos still get through
+async function uploadVideo(file, progress) {
+  if (file.size > 80 * 1024 * 1024) throw new Error("That video is too big — keep it under 30 seconds.");
+  const start = await api("videos/start", { method: "POST", body: { type: file.type || "video/mp4", size: file.size } });
+  const chunk = start.chunk;
+  for (let n = 0, pos = 0; pos < file.size; n++, pos += chunk) {
+    const res = await fetch(`/api/videos/${start.id}/part/${n}`, { method: "POST", headers: { authorization: "Bearer " + state.token, "content-type": "application/octet-stream" }, body: file.slice(pos, pos + chunk) });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Video upload failed — try again");
+    progress(Math.min(100, Math.round(((pos + chunk) / file.size) * 100)));
+  }
+  const done = await api(`videos/${start.id}/done`, { method: "POST", body: {} });
+  return done.key;
+}
+
 async function uploadPhoto(file) {
   const dataUrl = await compressPhoto(file);
   const { key } = await api("photos", { method: "POST", body: { dataUrl } });
@@ -363,7 +390,7 @@ function loginView() {
 
 // ---------- report form
 function freshForm() {
-  return { building: state.form?.building || "", room: "", category: "", blocking: null, description: "", photos: [], assignee: undefined, supervisor: "" };
+  return { building: state.form?.building || "", room: "", category: "", blocking: null, description: "", photos: [], videos: [], assignee: undefined, supervisor: "" };
 }
 function renderReport() {
   if (!state.form) state.form = freshForm();
@@ -392,15 +419,23 @@ function renderReport() {
       <button type="button" class="opt bad ${f.blocking === true ? "on" : ""}" data-y="1">No, it's out of order</button>
     </div>`}
 
-    <label class="f" for="desc">${missing ? "Which item is missing?" : "Describe the problem"}</label>
+    <label class="f" for="desc">${missing ? "Which item is missing?" : "Describe the problem"} <span style="color:var(--red)">(required)</span></label>
     <textarea id="desc" class="t" placeholder="${missing ? "e.g. kettle, iron, hairdryer, TV remote" : "What did you see? Anything the handyman should know?"}" maxlength="1000">${esc(f.description)}</textarea>
 
-    <label class="f">Photos <span style="color:var(--red)">(at least 1, up to 5)</span></label>
+    <label class="f">Photos <span style="color:var(--red)">(required — at least 1, up to 5)</span></label>
     <div class="photo-pick multi">
       ${f.photos.map((p, i) => `<span class="pthumb"><img src="${p.preview}" alt=""><button type="button" data-rm="${i}" title="Remove">✕</button></span>`).join("")}
       ${f.photos.length < 5 ? `<label class="btn light small" for="photo">${f.photos.length ? "+ Add another photo" : "Take or add photo"}</label>
       <input id="photo" type="file" accept="image/*" capture="environment" class="hidden">` : ""}
       <span id="photoMsg" class="muted">${f.photos.length ? `${f.photos.length} of 5` : ""}</span>
+    </div>
+
+    <label class="f">Video <span class="muted">(optional, up to 30 seconds — e.g. a leak or a noise)</span></label>
+    <div class="photo-pick multi">
+      ${(f.videos || []).map((v, i) => `<span class="pthumb vthumb"><video src="${v.preview}" muted playsinline preload="metadata"></video><b>▶</b><button type="button" data-rmv="${i}" title="Remove">✕</button></span>`).join("")}
+      ${(f.videos || []).length < 2 ? `<label class="btn light small" for="video">🎥 ${(f.videos || []).length ? "Add another video" : "Take or add video"}</label>
+      <input id="video" type="file" accept="video/*" capture="environment" class="hidden">` : ""}
+      <span id="videoMsg" class="muted"></span>
     </div>
 
     ${missing ? `<div class="goes-to"><b>Supervisor to replace it:</b>
@@ -432,6 +467,22 @@ function renderReport() {
   if ($("#assignee")) $("#assignee").onchange = (e) => { keep(); f.assignee = e.target.value || null; };
   if ($("#supervisor")) $("#supervisor").onchange = (e) => { keep(); f.supervisor = e.target.value; };
   document.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { keep(); f.photos.splice(+b.dataset.rm, 1); renderReport(); }));
+  document.querySelectorAll("[data-rmv]").forEach((b) => (b.onclick = () => { keep(); f.videos.splice(+b.dataset.rmv, 1); renderReport(); }));
+  if ($("#video")) $("#video").onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    keep();
+    f.videos = f.videos || [];
+    const msg = (t) => ($("#videoMsg").textContent = t);
+    const secs = await videoSeconds(file);
+    if (secs && secs > 32) { msg(`That video is ${Math.round(secs)} seconds — please keep it under 30.`); return; }
+    $("#send").disabled = true;
+    try {
+      const key = await uploadVideo(file, (pct) => msg(`Uploading video… ${pct}%`));
+      f.videos.push({ key, preview: URL.createObjectURL(file) });
+      renderReport();
+    } catch (err) { msg(err.message); $("#send").disabled = false; }
+  };
   if ($("#photo")) $("#photo").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -456,10 +507,11 @@ function renderReport() {
     if (missing) f.blocking = false;
     if (f.blocking === null) return (errEl.textContent = "Say whether the room can still be sold.");
     if (missing && !f.description.trim()) return (errEl.textContent = "Say which item is missing.");
+    if (f.description.trim().length < 3) return (errEl.textContent = "Describe the problem.");
     if (!f.photos.length) return (errEl.textContent = missing ? "Add a photo of where the item is missing." : "Add at least one photo of the problem.");
     $("#send").disabled = true;
     try {
-      const body = { building: f.building, room: f.room, category: f.category, blocking: f.blocking, description: f.description, photos: f.photos.map((p) => p.key) };
+      const body = { building: f.building, room: f.room, category: f.category, blocking: f.blocking, description: f.description, photos: f.photos.map((p) => p.key), videos: (f.videos || []).map((v) => v.key) };
       if (missing) body.supervisor = f.supervisor;
       else if (isMgr) body.assignee = assignee || "";
       const { job } = await api("jobs", { method: "POST", body });
@@ -524,6 +576,7 @@ function jobCard(j) {
     ${j.description ? `<div class="desc">${esc(j.description)}</div>` : ""}
     ${j.photo || j.afterPhoto ? `<div class="thumbs">
       ${(j.photos && j.photos.length ? j.photos : [j.photo]).filter(Boolean).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="Problem photo" loading="lazy">`).join("")}
+      ${(j.videos || []).map((k) => `<button class="vbtn" data-video="${k}">▶ Video</button>`).join("")}
       ${j.afterPhoto ? `<img src="${photoUrl(j.afterPhoto)}" data-full="${photoUrl(j.afterPhoto)}" alt="After photo" loading="lazy">` : ""}
     </div>` : ""}
     <div class="meta">Reported by ${esc(j.createdBy)}${j.status === "done" ? ` · fixed by ${esc(j.doneBy)} ${ago(j.doneAt)}` : ""}</div>
@@ -686,7 +739,7 @@ function handyCard(j, opts = {}) {
       <span class="badge b-time">~${fmtH(jobMins(j))}</span>
     </div>
     ${j.description ? `<div class="desc">${esc(j.description)}</div>` : ""}
-    ${j.photo ? `<div class="thumbs">${(j.photos && j.photos.length ? j.photos : [j.photo]).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="Problem photo" loading="lazy">`).join("")}</div>` : ""}
+    ${j.photo ? `<div class="thumbs">${(j.photos && j.photos.length ? j.photos : [j.photo]).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="Problem photo" loading="lazy">`).join("")}${(j.videos || []).map((k) => `<button class="vbtn" data-video="${k}">▶ Video</button>`).join("")}</div>` : ""}
     ${primary}
     ${more}
   </div>`;
@@ -1502,3 +1555,14 @@ function renderMissing() {
 function wireMissThumbs() {
   document.querySelectorAll(".card.miss img[data-full]").forEach((img) => (img.onclick = () => openSheet(`<img class="full" src="${img.dataset.full}" alt=""><p></p><button class="btn block light" data-close>Close</button>`)));
 }
+
+
+// play a reported video full width
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest("[data-video]");
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  openSheet(`<video class="full" src="${videoUrl(b.dataset.video)}" controls autoplay playsinline style="width:100%;max-height:70vh;background:#000;border-radius:10px"></video>
+    <p class="muted small-note">If it doesn't play, the video may be in a format this phone can't show — try on another phone or a computer.</p>
+    <button class="btn block light" data-close>Close</button>`);
+}, true);
