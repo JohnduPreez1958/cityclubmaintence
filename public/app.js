@@ -419,10 +419,10 @@ function renderReport() {
       <button type="button" class="opt bad ${f.blocking === true ? "on" : ""}" data-y="1">No, it's out of order</button>
     </div>`}
 
-    <label class="f" for="desc">${missing ? "Which item is missing?" : "Describe the problem"}</label>
+    <label class="f" for="desc">${missing ? "Which item is missing?" : "Describe the problem"} <span style="color:var(--red)">(required)</span></label>
     <textarea id="desc" class="t" placeholder="${missing ? "e.g. kettle, iron, hairdryer, TV remote" : "What did you see? Anything the handyman should know?"}" maxlength="1000">${esc(f.description)}</textarea>
 
-    <label class="f">Photos <span style="color:var(--red)">(at least 1, up to 5)</span></label>
+    <label class="f">Photos <span style="color:var(--red)">(required — at least 1, up to 5)</span></label>
     <div class="photo-pick multi">
       ${f.photos.map((p, i) => `<span class="pthumb"><img src="${p.preview}" alt=""><button type="button" data-rm="${i}" title="Remove">✕</button></span>`).join("")}
       ${f.photos.length < 5 ? `<label class="btn light small" for="photo">${f.photos.length ? "+ Add another photo" : "Take or add photo"}</label>
@@ -507,6 +507,7 @@ function renderReport() {
     if (missing) f.blocking = false;
     if (f.blocking === null) return (errEl.textContent = "Say whether the room can still be sold.");
     if (missing && !f.description.trim()) return (errEl.textContent = "Say which item is missing.");
+    if (f.description.trim().length < 3) return (errEl.textContent = "Describe the problem.");
     if (!f.photos.length) return (errEl.textContent = missing ? "Add a photo of where the item is missing." : "Add at least one photo of the problem.");
     $("#send").disabled = true;
     try {
