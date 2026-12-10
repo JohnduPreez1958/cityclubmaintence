@@ -148,3 +148,6 @@ Then open http://localhost:8888. Data is kept in the `.data` folder.
 - `lib/api.mjs`: logins, jobs and photos
 - `lib/config.mjs`: buildings, team, categories and who gets which job
 - `netlify/functions/api.mjs`: connects the app to Netlify storage
+
+
+A manager who also does maintenance jobs (e.g. Paul) has `"role":"manager","team":"paul"` in STAFF_PINS: he gets My jobs as well as the manager screens. After changing STAFF_PINS in Netlify, deploy again.
