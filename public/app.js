@@ -359,6 +359,7 @@ function render() {
   const unassignedN = state.jobs.filter((j) => isActive(j) && !j.assignee).length;
   const tabs = [];
   if (r === "manager") {
+    if (state.user.team) tabs.push(["mine", ICON.jobs, "My jobs", state.jobs.filter((j) => isActive(j) && j.assignee === state.user.team).length]);
     tabs.push(["calendar", ICON.calendar, "Calendar"], ["all", ICON.jobs, "Jobs", unassignedN], ["report", ICON.plus, "Report"],
       ["planner", ICON.planner, "Planner", state.advice.moves.length], ["missing", ICON.missing, "Missing items", (state.missing || []).filter((j) => j.status !== "done").length],
       ["planned", ICON.planned, "Planned"], ["daily", ICON.reports, "Reports"]);
@@ -432,7 +433,7 @@ function renderReport() {
 
     <label class="f">Photos <span style="color:var(--red)">(required — at least 1, up to 5)</span></label>
     <div class="photo-pick multi">
-      ${f.photos.map((p, i) => `<span class="pthumb"><img src="${p.preview}" alt=""><button type="button" data-rm="${i}" title="Remove">✕</button></span>`).join("")}
+      ${f.photos.map((p, i) => `<span class="pthumb"><img src="${p.preview}" alt="" data-mark="${i}"><button type="button" data-rm="${i}" title="Remove">✕</button><button type="button" class="markbtn" data-mark="${i}" title="Mark the problem">✏️ Mark</button></span>`).join("")}
       ${f.photos.length < 5 ? `<label class="btn light small" for="photo">${f.photos.length ? "+ Add another photo" : "Take or add photo"}</label>
       <input id="photo" type="file" accept="image/*" capture="environment" class="hidden">` : ""}
       <span id="photoMsg" class="muted">${f.photos.length ? `${f.photos.length} of 5` : ""}</span>
@@ -475,6 +476,7 @@ function renderReport() {
   if ($("#assignee")) $("#assignee").onchange = (e) => { keep(); f.assignee = e.target.value || null; };
   if ($("#supervisor")) $("#supervisor").onchange = (e) => { keep(); f.supervisor = e.target.value; };
   document.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { keep(); f.photos.splice(+b.dataset.rm, 1); renderReport(); }));
+  document.querySelectorAll("[data-mark]").forEach((b) => (b.onclick = () => { keep(); markPhoto(f.photos[+b.dataset.mark], () => renderReport()); }));
   document.querySelectorAll("[data-rmv]").forEach((b) => (b.onclick = () => { keep(); f.videos.splice(+b.dataset.rmv, 1); renderReport(); }));
   if ($("#video")) $("#video").onchange = async (e) => {
     const file = e.target.files[0];
@@ -552,7 +554,7 @@ function renderSent(job) {
 // ---------- job lists
 function jobCard(j) {
   const me = state.user;
-  const mine = me.role === "handyman" && j.assignee === me.team;
+  const mine = !!me.team && j.assignee === me.team;
   const mgr = me.role === "manager";
   const canWork = mine || mgr;
   const actions = [];
@@ -1574,3 +1576,57 @@ document.addEventListener("click", (e) => {
     <p class="muted small-note">If it doesn't play, the video may be in a format this phone can't show — try on another phone or a computer.</p>
     <button class="btn block light" data-close>Close</button>`);
 }, true);
+
+
+// ---------- mark the problem on a photo: draw or circle in red, then save it as the photo
+function markPhoto(ph, after) {
+  const img = new Image();
+  img.onload = () => {
+    const scale = Math.min(1, 1400 / Math.max(img.width, img.height));
+    const W = Math.round(img.width * scale), H = Math.round(img.height * scale);
+    openSheet(`<h2>Mark the problem</h2><p class="muted small-note">Draw on the photo with your finger, or choose Circle and drag around the problem.</p>
+      <div class="markbar"><button type="button" class="chip on" data-tool="pen">✏️ Draw</button><button type="button" class="chip" data-tool="circle">⭕ Circle</button><button type="button" class="chip" data-tool="arrow">➜ Arrow</button>
+        <button type="button" class="chip" id="mkUndo">↶ Undo</button><button type="button" class="chip" id="mkClear">Clear</button></div>
+      <div class="markwrap"><canvas id="mkCanvas" width="${W}" height="${H}"></canvas></div>
+      <p id="mkMsg" class="muted"></p>
+      <div class="row"><button class="btn light" data-close>Cancel</button><button class="btn gold" id="mkSave">Save marked photo</button></div>`, (s) => {
+      const cv = s.querySelector("#mkCanvas"), cx = cv.getContext("2d");
+      const marks = []; let tool = "pen", cur = null;
+      const lw = Math.max(4, Math.round(Math.max(W, H) / 150));
+      const draw = () => {
+        cx.drawImage(img, 0, 0, W, H);
+        cx.strokeStyle = "#ff1f1f"; cx.fillStyle = "#ff1f1f"; cx.lineWidth = lw; cx.lineCap = "round"; cx.lineJoin = "round";
+        for (const m of cur ? [...marks, cur] : marks) {
+          cx.beginPath();
+          if (m.t === "pen") { m.p.forEach(([x, y], i) => (i ? cx.lineTo(x, y) : cx.moveTo(x, y))); cx.stroke(); }
+          else if (m.t === "circle") { cx.ellipse((m.a[0] + m.b[0]) / 2, (m.a[1] + m.b[1]) / 2, Math.abs(m.b[0] - m.a[0]) / 2 + 1, Math.abs(m.b[1] - m.a[1]) / 2 + 1, 0, 0, Math.PI * 2); cx.stroke(); }
+          else if (m.t === "arrow") {
+            const [x1, y1] = m.a, [x2, y2] = m.b, ang = Math.atan2(y2 - y1, x2 - x1), hl = lw * 4;
+            cx.moveTo(x1, y1); cx.lineTo(x2, y2); cx.stroke();
+            cx.beginPath(); cx.moveTo(x2, y2); cx.lineTo(x2 - hl * Math.cos(ang - 0.5), y2 - hl * Math.sin(ang - 0.5)); cx.lineTo(x2 - hl * Math.cos(ang + 0.5), y2 - hl * Math.sin(ang + 0.5)); cx.closePath(); cx.fill();
+          }
+        }
+      };
+      const pt = (e) => { const r = cv.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * H]; };
+      cv.onpointerdown = (e) => { e.preventDefault(); cv.setPointerCapture(e.pointerId); const p = pt(e); cur = tool === "pen" ? { t: "pen", p: [p] } : { t: tool, a: p, b: p }; draw(); };
+      cv.onpointermove = (e) => { if (!cur) return; const p = pt(e); if (cur.t === "pen") cur.p.push(p); else cur.b = p; draw(); };
+      cv.onpointerup = cv.onpointercancel = () => { if (cur) { marks.push(cur); cur = null; draw(); } };
+      s.querySelectorAll("[data-tool]").forEach((b) => (b.onclick = () => { tool = b.dataset.tool; s.querySelectorAll("[data-tool]").forEach((x) => x.classList.toggle("on", x === b)); }));
+      s.querySelector("#mkUndo").onclick = () => { marks.pop(); draw(); };
+      s.querySelector("#mkClear").onclick = () => { marks.length = 0; draw(); };
+      s.querySelector("#mkSave").onclick = async () => {
+        if (!marks.length) { $("#sheet").classList.add("hidden"); return; }
+        const btn = s.querySelector("#mkSave"); btn.disabled = true; s.querySelector("#mkMsg").textContent = "Saving…";
+        try {
+          const dataUrl = cv.toDataURL("image/jpeg", 0.85);
+          const r = await api("photos", { method: "POST", body: { dataUrl } });
+          ph.key = r.key; ph.preview = dataUrl; ph.marked = true;
+          $("#sheet").classList.add("hidden"); toast("Marked photo saved"); after();
+        } catch (e) { s.querySelector("#mkMsg").textContent = e.message; btn.disabled = false; }
+      };
+      draw();
+    });
+  };
+  img.onerror = () => toast("Could not open the photo");
+  img.src = ph.preview;
+}

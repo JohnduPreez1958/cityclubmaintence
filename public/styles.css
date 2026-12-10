@@ -326,3 +326,7 @@ body.navtop .toast { bottom: 24px; }
 .vthumb video { height: 72px; width: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); display: block; background: #000; }
 .vthumb b { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 22px; pointer-events: none; text-shadow: 0 1px 3px #000; }
 .vbtn { height: 64px; min-width: 64px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: #1f2a36; color: #fff; font-weight: 700; cursor: pointer; }
+.pthumb .markbtn { position: static; width: auto; height: auto; border-radius: 6px; margin-top: 4px; padding: 2px 6px; font-size: 11px; background: #fff; color: #222; border: 1px solid var(--line); display: block; }
+.markbar { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.markwrap { background: #111; border-radius: 10px; overflow: hidden; }
+.markwrap canvas { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
