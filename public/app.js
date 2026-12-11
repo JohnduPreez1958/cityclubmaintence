@@ -212,21 +212,27 @@ function advise(plan) {
   return { moves: moves.slice(0, 10), warnings };
 }
 
+// shrink a phone photo before sending: 1024 px on the long side is plenty to see a fault,
+// and makes the file about 10–20 times smaller than the camera's original
+const PHOTO_MAX = 1024, PHOTO_QUALITY = 0.7;
 async function compressPhoto(file) {
-  const img = await new Promise((resolve, reject) => {
-    const i = new Image();
-    i.onload = () => resolve(i);
-    i.onerror = reject;
-    i.src = URL.createObjectURL(file);
-  });
-  const max = 1280;
-  const scale = Math.min(1, max / Math.max(img.width, img.height));
+  let src, w, h;
+  try {
+    // fast path: the browser decodes and shrinks in one go (much quicker on cheaper phones)
+    src = await createImageBitmap(file, { imageOrientation: "from-image" });
+    w = src.width; h = src.height;
+  } catch {
+    src = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error("That photo could not be opened")); i.src = URL.createObjectURL(file); });
+    w = src.naturalWidth; h = src.naturalHeight;
+  }
+  const scale = Math.min(1, PHOTO_MAX / Math.max(w, h));
   const c = document.createElement("canvas");
-  c.width = Math.round(img.width * scale);
-  c.height = Math.round(img.height * scale);
-  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-  URL.revokeObjectURL(img.src);
-  return c.toDataURL("image/jpeg", 0.72);
+  c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+  c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+  if (src.close) src.close(); else URL.revokeObjectURL(src.src);
+  const blob = await new Promise((resolve) => c.toBlob(resolve, "image/jpeg", PHOTO_QUALITY));
+  if (!blob) throw new Error("That photo could not be prepared");
+  return blob;
 }
 // how long a video is (0 if the phone's browser can't tell)
 function videoSeconds(file) {
@@ -254,10 +260,25 @@ async function uploadVideo(file, progress) {
   return done.key;
 }
 
+// sends the small photo as a plain file (no text encoding), and tries again on a weak signal
 async function uploadPhoto(file) {
-  const dataUrl = await compressPhoto(file);
-  const { key } = await api("photos", { method: "POST", body: { dataUrl } });
-  return { key, dataUrl };
+  const blob = await compressPhoto(file);
+  const preview = URL.createObjectURL(blob);
+  let last;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch("/api/photos", { method: "POST", headers: { authorization: "Bearer " + state.token, "content-type": "image/jpeg" }, body: blob });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) { logout(); throw new Error("Please log in again"); }
+      if (!res.ok) throw new Error(data.error || "Photo upload failed");
+      return { key: data.key, dataUrl: preview };
+    } catch (e) {
+      last = e;
+      if (/log in/.test(e.message)) break;
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+  throw new Error((last && last.message ? last.message : "Photo upload failed") + " — check the signal and try again");
 }
 
 // ---------- session
@@ -433,10 +454,10 @@ function renderReport() {
 
     <label class="f">Photos <span style="color:var(--red)">(required — at least 1, up to 5)</span></label>
     <div class="photo-pick multi">
-      ${f.photos.map((p, i) => `<span class="pthumb"><img src="${p.preview}" alt="" data-mark="${i}"><button type="button" data-rm="${i}" title="Remove">✕</button><button type="button" class="markbtn" data-mark="${i}" title="Mark the problem">✏️ Mark</button></span>`).join("")}
+      ${f.photos.map((p, i) => `<span class="pthumb ${p.uploading ? "up" : ""} ${p.failed ? "bad" : ""}"><img src="${p.preview}" alt="" ${p.key ? `data-mark="${i}"` : ""}>${p.uploading ? `<i class="spin"></i>` : ""}<button type="button" data-rm="${i}" title="Remove">✕</button>${p.key ? `<button type="button" class="markbtn" data-mark="${i}" title="Mark the problem">✏️ Mark</button>` : p.failed ? `<button type="button" class="markbtn" data-retry="${i}">↻ Retry</button>` : ""}</span>`).join("")}
       ${f.photos.length < 5 ? `<label class="btn light small" for="photo">${f.photos.length ? "+ Add another photo" : "Take or add photo"}</label>
       <input id="photo" type="file" accept="image/*" capture="environment" class="hidden">` : ""}
-      <span id="photoMsg" class="muted">${f.photos.length ? `${f.photos.length} of 5` : ""}</span>
+      <span id="photoMsg" class="muted">${f.photos.some((p) => p.uploading) ? "Sending photo… you can carry on filling in the form" : f.photos.some((p) => p.failed) ? `<span style="color:var(--red)">${esc(f.photos.find((p) => p.failed).failed)}</span>` : f.photos.length ? `${f.photos.length} of 5` : ""}</span>
     </div>
 
     <label class="f">Video <span class="muted">(optional, up to 30 seconds — e.g. a leak or a noise)</span></label>
@@ -476,6 +497,7 @@ function renderReport() {
   if ($("#assignee")) $("#assignee").onchange = (e) => { keep(); f.assignee = e.target.value || null; };
   if ($("#supervisor")) $("#supervisor").onchange = (e) => { keep(); f.supervisor = e.target.value; };
   document.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { keep(); f.photos.splice(+b.dataset.rm, 1); renderReport(); }));
+  document.querySelectorAll("[data-retry]").forEach((b) => (b.onclick = () => { keep(); f.photos.splice(+b.dataset.retry, 1); renderReport(); toast("Take or add the photo again"); }));
   document.querySelectorAll("[data-mark]").forEach((b) => (b.onclick = () => { keep(); markPhoto(f.photos[+b.dataset.mark], () => renderReport()); }));
   document.querySelectorAll("[data-rmv]").forEach((b) => (b.onclick = () => { keep(); f.videos.splice(+b.dataset.rmv, 1); renderReport(); }));
   if ($("#video")) $("#video").onchange = async (e) => {
@@ -493,24 +515,36 @@ function renderReport() {
       renderReport();
     } catch (err) { msg(err.message); $("#send").disabled = false; }
   };
-  if ($("#photo")) $("#photo").onchange = async (e) => {
+  if ($("#photo")) $("#photo").onchange = (e) => {
     const file = e.target.files[0];
     if (!file) return;
     keep();
-    $("#photoMsg").textContent = "Uploading…";
-    $("#send").disabled = true;
-    try {
-      const { key, dataUrl } = await uploadPhoto(file);
-      f.photos.push({ key, preview: dataUrl });
-      renderReport();
-    } catch (err) {
-      $("#photoMsg").textContent = err.message;
-      $("#send").disabled = false;
-    }
+    // show it straight away and keep going; the upload finishes in the background
+    const ph = { key: null, preview: URL.createObjectURL(file), uploading: true };
+    f.photos.push(ph);
+    ph.job = uploadPhoto(file).then((r) => { ph.key = r.key; ph.preview = r.dataUrl; ph.uploading = false; ph.failed = false; })
+      .catch((err) => { ph.uploading = false; ph.failed = err.message; })
+      .finally(() => {
+        if (state.tab !== "report" || state.form !== f || !$("#room")) return;
+        // keep what is being typed, and the cursor, while the photo area updates
+        const act = document.activeElement, id = act && act.id, sel = act && "selectionStart" in act ? [act.selectionStart, act.selectionEnd] : null;
+        keep(); renderReport();
+        const el = id && document.getElementById(id);
+        if (el) { el.focus(); if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch {} }
+      });
+    renderReport();
   };
   $("#send").onclick = async () => {
     keep();
     const errEl = $("#formErr");
+    if (f.photos.some((p) => p.uploading)) {
+      errEl.textContent = "Waiting for the photo to finish sending…";
+      $("#send").disabled = true;
+      await Promise.all(f.photos.filter((p) => p.job).map((p) => p.job));
+      $("#send").disabled = false; errEl.textContent = "";
+    }
+    if (f.photos.some((p) => p.failed)) return (errEl.textContent = "A photo didn't send — tap Retry on it, or remove it.");
+    f.photos = f.photos.filter((p) => p.key);
     if (!f.building) return (errEl.textContent = "Choose the building.");
     if (!f.room.trim()) return (errEl.textContent = "Enter the room number or area.");
     if (!f.category) return (errEl.textContent = "Choose what is broken.");
