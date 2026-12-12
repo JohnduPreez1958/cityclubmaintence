@@ -334,3 +334,38 @@ body.navtop .toast { bottom: 24px; }
 .pthumb.bad img { outline: 3px solid var(--red); }
 .pthumb .spin { position: absolute; top: 24px; left: 24px; width: 24px; height: 24px; border: 3px solid #fff; border-top-color: transparent; border-radius: 50%; animation: ccspin .8s linear infinite; }
 @keyframes ccspin { to { transform: rotate(360deg); } }
+
+/* Board: a column per maintenance man */
+.bstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
+.bstats > div { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; }
+.bstats small { display: block; color: var(--muted); font-size: 12px; }
+.bstats b { font-size: 16px; }
+.sooner { color: var(--green); }
+.board { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; align-items: stretch; min-height: 60vh; }
+.bcol { flex: 1 0 150px; min-width: 150px; background: #f6f5f1; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; }
+.bcol.over { outline: 2px dashed var(--gold, #c9a227); }
+.bhead { padding: 4px 4px 8px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.bhead b { display: block; font-size: 15px; }
+.bhead small { display: block; color: var(--muted); font-size: 12px; }
+.bhead.extra b { color: #8a6d00; }
+.bcol:has(.bhead.extra) { background: #fffbea; border-style: dashed; }
+.bcard { background: #fff; border: 1px solid var(--line); border-left: 4px solid #cfd6c4; border-radius: 8px; padding: 6px 8px; margin-bottom: 6px; cursor: grab; font-size: 13px; }
+.bcard.out { border-left-color: #c0392b; }
+.bcard.moved { background: #fffbea; }
+.bcard.drag { opacity: .4; }
+.bwhat { font-weight: 600; line-height: 1.2; }
+.bmeta { display: flex; justify-content: space-between; gap: 6px; margin-top: 2px; }
+.bday { color: var(--ink-2); white-space: nowrap; }
+.bwhere { color: var(--muted); font-size: 11px; margin-top: 2px; }
+.bempty { color: var(--muted); text-align: center; padding: 8px; }
+@media print {
+  #tabs, .noprint, header, .topbar { display: none !important; }
+  .board { overflow: visible; flex-wrap: nowrap; }
+  .bcol { min-width: 0; flex: 1 1 0; break-inside: avoid; }
+  .bcard { break-inside: avoid; }
+}
+main:has(.board) { max-width: 1500px; }
+#bPrint { flex: 0 0 auto; }
+.bstats + .row > .btn { flex: 0 1 auto; }
+.bcard { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.bcard.ghost { position: fixed; z-index: 50; pointer-events: none; opacity: .9; box-shadow: 0 8px 20px rgba(0,0,0,.2); transform: rotate(2deg); cursor: grabbing; }

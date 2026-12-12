@@ -107,11 +107,13 @@ function dayIndexOf(dateStr, now) {
 
 // Works out each handyman's days. Jobs a manager booked at a set time sit there;
 // the rest fill the free time around them, most urgent first.
-function buildPlan(now = new Date()) {
+// opt.jobs / opt.people let the Board try "what if" moves without changing anything
+function buildPlan(now = new Date(), opt = {}) {
   const plan = { person: {}, jobDay: {}, now };
   const endMin = state.config.work.end * 60;
-  for (const w of workers()) {
-    const all = state.jobs.filter((j) => isActive(j) && j.status !== "waiting" && j.assignee === w.id).sort(planOrder);
+  const pool = opt.jobs || state.jobs;
+  for (const w of (opt.people || workers())) {
+    const all = pool.filter((j) => isActive(j) && j.status !== "waiting" && j.assignee === w.id).sort(planOrder);
     const used = [], jobsByDay = [], segs = [], busy = [];
     const add = (d, j, start, mins, pinned) => {
       (segs[d] = segs[d] || []).push({ job: j, start, mins, pinned });
@@ -321,6 +323,7 @@ const ICON = {
   planned: svg('<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>'),
   reports: svg('<path d="M3 21h18"/><rect x="5" y="11" width="3" height="7"/><rect x="10.5" y="6" width="3" height="12"/><rect x="16" y="9" width="3" height="9"/>'),
   status: svg('<rect x="5" y="3.5" width="14" height="18" rx="2"/><path d="M9 3.5V2.5h6v1M8.5 10h7M8.5 14h7M8.5 18h4"/>'),
+  board: svg('<rect x="3" y="3" width="5" height="18" rx="1.5"/><rect x="10" y="3" width="5" height="12" rx="1.5"/><rect x="17" y="3" width="4" height="15" rx="1.5"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
 };
 
@@ -382,7 +385,7 @@ function render() {
   if (r === "manager") {
     if (state.user.team) tabs.push(["mine", ICON.jobs, "My jobs", state.jobs.filter((j) => isActive(j) && j.assignee === state.user.team).length]);
     tabs.push(["calendar", ICON.calendar, "Calendar"], ["all", ICON.jobs, "Jobs", unassignedN], ["report", ICON.plus, "Report"],
-      ["planner", ICON.planner, "Planner", state.advice.moves.length], ["missing", ICON.missing, "Missing items", (state.missing || []).filter((j) => j.status !== "done").length],
+      ["planner", ICON.planner, "Planner", state.advice.moves.length], ["board", ICON.board, "Board"], ["missing", ICON.missing, "Missing items", (state.missing || []).filter((j) => j.status !== "done").length],
       ["planned", ICON.planned, "Planned"], ["daily", ICON.reports, "Reports"]);
   } else if (r === "handyman") {
     tabs.push(["mine", ICON.jobs, "My jobs", state.jobs.filter((j) => isActive(j) && j.assignee === state.user.team).length], ["report", ICON.plus, "Report"]);
@@ -402,6 +405,7 @@ function render() {
   if (state.tab === "mine") return renderMine();
   if (state.tab === "status") return renderStatus();
   if (state.tab === "planner") return renderPlanner();
+  if (state.tab === "board" && r === "manager") return renderBoard();
   if (state.tab === "daily") return renderDaily();
   if (state.tab === "planned") return renderPlanned();
   if (state.tab === "calendar") return renderCalendar();
@@ -1663,4 +1667,216 @@ function markPhoto(ph, after) {
   };
   img.onerror = () => toast("Could not open the photo");
   img.src = ph.preview;
+}
+
+
+// ---------- Board: every outstanding job in a column per maintenance man, plus two "Extra" people.
+// Moving jobs here is only a "what if" — nothing is saved unless the manager taps "Save moves".
+const EXTRAS = [{ id: "extra1", name: "Extra 1" }, { id: "extra2", name: "Extra 2" }];
+const STOP = new Set("the a an in on of is are was at to and or room rooms please there its it's it has have not no our my this that with for from by be been very also need needs needed broken".split(" "));
+function shortWhat(j) {
+  const words = String(j.description || "").replace(/[^\p{L}\p{N}\s-]/gu, " ").split(/\s+/).filter((w) => w && !STOP.has(w.toLowerCase()));
+  if (!words.length) return catLabel(j.category).split(/[ ,/]/)[0];
+  const t = words.slice(0, 3).join(" ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+function boardPlan(moves) {
+  const people = workers().concat(EXTRAS.map((x) => ({ ...x, can: [], buildings: [] })));
+  const jobs = state.jobs.map((j) => {
+    if (!(j.id in moves)) return j;
+    const c = { ...j, assignee: moves[j.id] || null };
+    delete c.slot; // a new person fits it into their own day
+    return c;
+  });
+  const plan = buildPlan(new Date(), { jobs, people });
+  // days from reporting to the planned day it is finished
+  const waits = [];
+  for (const j of jobs) {
+    const d = plan.jobDay[j.id];
+    if (!isActive(j) || d === undefined) continue;
+    const segs = (plan.person[j.assignee].segs || []).flatMap((x, di) => (x || []).filter((s) => s.job.id === j.id).map(() => di));
+    const last = segs.length ? Math.max(...segs) : d;
+    waits.push({ j, last, days: Math.max(0, Math.round((dateAt(last) - j.createdAt) / 864e5)) });
+  }
+  const finish = {}; for (const w of waits) finish[w.j.id] = w.last;
+  const avg = waits.length ? waits.reduce((a, w) => a + w.days, 0) / waits.length : 0;
+  const lastDay = waits.length ? Math.max(...waits.map((w) => w.last)) : -1;
+  return { plan, jobs, people, finish, avg, lastDay, longest: waits.length ? Math.max(...waits.map((w) => w.days)) : 0 };
+}
+// fill the two extras: keep taking the job that would finish last and give it to an extra if it would be done sooner
+function autoSpread(moves) {
+  for (let n = 0; n < 200; n++) {
+    const b = boardPlan(moves);
+    const late = b.jobs.filter((j) => isActive(j) && j.status === "open" && b.finish[j.id] !== undefined && !j.slot && !EXTRAS.some((x) => x.id === j.assignee))
+      .sort((x, y) => b.finish[y.id] - b.finish[x.id] || jobMins(y) - jobMins(x));
+    let moved = false;
+    for (const j of late.slice(0, 5)) {
+      for (const x of EXTRAS) {
+        const trial = { ...moves, [j.id]: x.id };
+        const t = boardPlan(trial);
+        if (t.finish[j.id] < b.finish[j.id] && t.avg < b.avg - 0.001) { Object.assign(moves, trial); moved = true; break; }
+      }
+      if (moved) break;
+    }
+    if (!moved) break;
+  }
+  return moves;
+}
+function renderBoard() {
+  const moves = (state.boardMoves = state.boardMoves || {});
+  const now = boardPlan({});
+  const b = Object.keys(moves).length ? boardPlan(moves) : now;
+  const unassigned = b.jobs.filter((j) => isActive(j) && !j.assignee);
+  const contractor = state.config.team.filter((t) => t.external);
+  const cols = [
+    ...(unassigned.length ? [{ id: "", name: "Not assigned" }] : []),
+    ...b.people,
+    ...contractor.filter((c) => b.jobs.some((j) => isActive(j) && j.assignee === c.id)),
+  ];
+  const dayTxt = (d) => d === undefined ? "" : d < 0 ? "" : dayLabel(d, true);
+  const card = (j) => {
+    const d = b.finish[j.id];
+    const moved = j.id in moves;
+    const late = d !== undefined && now.finish[j.id] !== undefined && d < now.finish[j.id];
+    return `<div class="bcard ${j.blocking ? "out" : ""} ${moved ? "moved" : ""}" data-bj="${j.id}" title="${esc(j.building + " " + j.room + " — " + (j.description || ""))}">
+      <div class="bwhat">${esc(shortWhat(j))}</div>
+      <div class="bmeta"><span>${esc(fmtH(jobMins(j)))}</span><span class="bday ${late ? "sooner" : ""}">${j.status === "waiting" ? "Waiting" : !j.assignee ? "No day yet" : dayTxt(d)}</span></div>
+      <div class="bwhere">${esc(j.building)} ${esc(j.room || "")}${moved ? ` · <b>moved</b>` : ""}</div>
+    </div>`;
+  };
+  const colJobs = (c) => b.jobs.filter((j) => isActive(j) && (j.assignee || "") === c.id)
+    .sort((x, y) => ((b.finish[x.id] ?? 999) - (b.finish[y.id] ?? 999)) || (x.status === "waiting") - (y.status === "waiting") || x.createdAt - y.createdAt);
+  const head = (c) => {
+    const js = colJobs(c);
+    const mins = js.filter((j) => j.status !== "waiting").reduce((a, j) => a + jobMins(j), 0);
+    const last = Math.max(-1, ...js.map((j) => b.finish[j.id] ?? -1));
+    const off = c.id && dayOffOf(c.id) !== null ? ` · off ${DAYS[dayOffOf(c.id)].slice(0, 3)}` : "";
+    return `<div class="bhead ${c.id.startsWith("extra") ? "extra" : ""}"><b>${esc(c.name)}</b>
+      <small>${js.length} job${js.length === 1 ? "" : "s"} · ${fmtH(mins)}${off}</small>
+      <small>${last >= 0 ? "Clear by " + dayLabel(last, true) : js.length ? "" : "Nothing booked"}</small></div>`;
+  };
+  const n = Object.keys(moves).length;
+  const realMoves = Object.entries(moves).filter(([, to]) => !EXTRAS.some((x) => x.id === to));
+  const d1 = (x) => { const v = Math.round(x * 10) / 10; return v.toLocaleString() + (v === 1 ? " day" : " days"); };
+  $("#app").innerHTML = `
+    <div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Outstanding jobs board</h2>
+      <button class="btn light small noprint" id="bPrint">Print</button></div>
+    <div class="bstats">
+      <div><small>Outstanding</small><b>${b.jobs.filter(isActive).length} jobs</b></div>
+      <div><small>Reported → fixed (average)</small><b>${d1(now.avg)}${n ? ` → <span class="sooner">${d1(b.avg)}</span>` : ""}</b></div>
+      <div><small>Longest wait</small><b>${d1(now.longest)}${n ? ` → <span class="sooner">${d1(b.longest)}</span>` : ""}</b></div>
+      <div><small>Everything done by</small><b>${now.lastDay >= 0 ? dayLabel(now.lastDay, true) : "–"}${n ? ` → <span class="sooner">${b.lastDay >= 0 ? dayLabel(b.lastDay, true) : "–"}</span>` : ""}</b></div>
+    </div>
+    <div class="row noprint" style="margin:8px 0 10px;gap:8px;flex-wrap:wrap">
+      <button class="btn gold small" id="bAuto">Share work with the 2 extras</button>
+      ${n ? `<button class="btn light small" id="bReset">Undo all moves (${n})</button>` : ""}
+      ${realMoves.length ? `<button class="btn green small" id="bSave">Save ${realMoves.length} move${realMoves.length === 1 ? "" : "s"} between the team</button>` : ""}
+    </div>
+    <p class="muted noprint" style="font-size:13px;margin:0 4px 8px">Tap a job to change its time. Drag a job to another person (on a phone: hold it for a moment, then drag), or tap it and pick a name, to see how the dates change. Moves are only a "what if" until you save them. Jobs given to Extra 1 or Extra 2 are never saved — they show what an extra person would change. Green dates are sooner than now.</p>
+    <div class="board">${cols.map((c) => `<div class="bcol" data-col="${c.id}">${head(c)}<div class="bjobs">${colJobs(c).map(card).join("") || `<div class="bempty">–</div>`}</div></div>`).join("")}</div>`;
+
+  const moveTo = (id, to) => {
+    const orig = (state.jobs.find((j) => j.id === id) || {}).assignee || "";
+    if (to === orig) delete moves[id]; else moves[id] = to || null;
+    renderBoard();
+  };
+  // our own drag (works with a mouse, a trackpad, Safari, phones and iPads):
+  // mouse — press and move; finger — hold for a moment, then move
+  let dragged = false;
+  document.querySelectorAll("[data-bj]").forEach((el) => {
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      const sx = e.clientX, sy = e.clientY, touch = e.pointerType !== "mouse";
+      let ghost = null, armed = !touch, timer = null, over = null, scrollTimer = null, lastX = 0, lastY = 0;
+      dragged = false;
+      if (touch) timer = setTimeout(() => { armed = true; el.classList.add("drag"); navigator.vibrate && navigator.vibrate(20); }, 350);
+      const begin = (x, y) => {
+        ghost = el.cloneNode(true); ghost.classList.add("ghost");
+        ghost.style.width = el.offsetWidth + "px"; document.body.appendChild(ghost);
+        el.classList.add("drag"); dragged = true; move(x, y);
+      };
+      const move = (x, y) => {
+        ghost.style.left = x - 20 + "px"; ghost.style.top = y - 15 + "px";
+        // the column under the finger/pointer, going by left–right position only,
+        // so letting go anywhere above or below a short column still counts
+        const board = document.querySelector(".board");
+        const col = [...document.querySelectorAll(".bcol")].find((c) => { const r = c.getBoundingClientRect(); return x >= r.left - 4 && x <= r.right + 4; }) || null;
+        // near the board's left/right edge: scroll it so the extra columns come into view
+        const br = board.getBoundingClientRect();
+        clearInterval(scrollTimer);
+        const edge = x > br.right - 50 ? 1 : x < br.left + 50 ? -1 : 0;
+        if (edge) scrollTimer = setInterval(() => { board.scrollLeft += edge * 14; move(lastX, lastY); }, 30);
+        lastX = x; lastY = y;
+        if (over !== col) { over && over.classList.remove("over"); over = col; over && over.classList.add("over"); }
+      };
+      const onMove = (ev) => {
+        if (!ghost) {
+          const far = Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 6;
+          if (!far) return;
+          if (!armed) { clearTimeout(timer); return cleanup(); } // finger moved before the hold: let the page scroll
+          begin(ev.clientX, ev.clientY);
+        } else move(ev.clientX, ev.clientY);
+        ev.preventDefault();
+      };
+      const cleanup = () => {
+        clearTimeout(timer); clearInterval(scrollTimer);
+        window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", cleanup); el.removeEventListener("touchmove", stopScroll);
+        el.classList.remove("drag"); ghost && ghost.remove(); over && over.classList.remove("over");
+      };
+      const onUp = () => { const to = over; const was = !!ghost; cleanup(); if (was && to) moveTo(el.dataset.bj, to.dataset.col); };
+      const stopScroll = (ev) => { if (armed) ev.preventDefault(); };
+      el.addEventListener("touchmove", stopScroll, { passive: false });
+      window.addEventListener("pointermove", onMove, { passive: false });
+      window.addEventListener("pointerup", onUp); window.addEventListener("pointercancel", cleanup);
+    });
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    el.onclick = () => {
+      if (dragged) { dragged = false; return; }
+      const j = b.jobs.find((x) => x.id === el.dataset.bj);
+      const orig = state.jobs.find((x) => x.id === j.id);
+      openSheet(`<h2>${esc(j.building)} · ${esc(j.room || "")}</h2>
+        <p style="margin:4px 0">${esc(j.description || catLabel(j.category))}</p>
+        <p class="muted" style="margin:4px 0 12px">~${fmtH(jobMins(j))} · reported ${ago(j.createdAt)} · now with <b>${esc(teamName(orig.assignee) || "nobody")}</b></p>
+        <div class="muted" style="font-size:13px;margin-bottom:6px">Time needed (this is saved on the job):</div>
+        <div class="chips">${[15, 30, 45, 60, 90, 120, 180, 240, 480].map((m) => `<button class="chip ${m === jobMins(j) ? "on" : ""}" data-min="${m}">${fmtH(m)}</button>`).join("")}</div>
+        <div class="row" style="margin:6px 0 14px;align-items:center"><input id="bMin" type="number" min="0.25" max="40" step="0.25" value="${Math.round(jobMins(j) / 15) / 4}" style="max-width:110px"> <span>hours</span>
+          <button class="btn gold small" id="bMinSave" style="flex:0 0 auto">Save time</button></div>
+        <div class="muted" style="font-size:13px;margin-bottom:6px">Try it with:</div>
+        <div class="chips">${b.people.map((p) => `<button class="chip ${p.id === (j.assignee || "") ? "on" : ""}" data-to="${p.id}">${esc(p.name)}</button>`).join("")}</div>
+        <button class="btn light block" data-close style="margin-top:14px">Close</button>`, (s) => {
+        s.querySelectorAll("[data-to]").forEach((c) => (c.onclick = () => { $("#sheet").classList.add("hidden"); moveTo(j.id, c.dataset.to); }));
+        const setTime = async (m) => {
+          if (!(m >= 10 && m <= 2400)) return toast("Time must be between 10 minutes and 40 hours");
+          try {
+            const { job: u } = await api(`jobs/${j.id}/update`, { method: "POST", body: { action: "estimate", minutes: m } });
+            state.jobs = state.jobs.map((x) => (x.id === u.id ? u : x));
+            $("#sheet").classList.add("hidden");
+            toast(`${j.building} ${j.room || ""}: ${fmtH(m)}`);
+            state.plan = buildPlan(); renderBoard();
+          } catch (e) { toast(e.message); }
+        };
+        s.querySelectorAll("[data-min]").forEach((c) => (c.onclick = () => setTime(+c.dataset.min)));
+        s.querySelector("#bMinSave").onclick = () => setTime(Math.round(+s.querySelector("#bMin").value * 60));
+      });
+    };
+  });
+  $("#bPrint").onclick = () => window.print();
+  $("#bAuto").onclick = () => {
+    autoSpread(moves);
+    const k = Object.values(moves).filter((t) => EXTRAS.some((x) => x.id === t)).length;
+    toast(k ? `${k} job${k === 1 ? "" : "s"} given to the extras` : "The extras would not make anything sooner");
+    renderBoard();
+  };
+  if ($("#bReset")) $("#bReset").onclick = () => { state.boardMoves = {}; renderBoard(); };
+  if ($("#bSave")) $("#bSave").onclick = async () => {
+    let ok = 0;
+    for (const [id, to] of realMoves) {
+      const job = state.jobs.find((j) => j.id === id);
+      try { await api("jobs/" + id + "/update", { method: "POST", body: { action: "assign", assignee: to } }); delete moves[id]; ok++; } catch (e) { toast(e.message); }
+    }
+    toast(`${ok} job${ok === 1 ? "" : "s"} moved`);
+    await loadJobs();
+    render();
+  };
 }
