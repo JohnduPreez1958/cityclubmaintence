@@ -1738,7 +1738,7 @@ function renderBoard() {
     const d = b.finish[j.id];
     const moved = j.id in moves;
     const late = d !== undefined && now.finish[j.id] !== undefined && d < now.finish[j.id];
-    return `<div class="bcard ${j.blocking ? "out" : ""} ${moved ? "moved" : ""}" draggable="true" data-bj="${j.id}" title="${esc(j.building + " " + j.room + " — " + (j.description || ""))}">
+    return `<div class="bcard ${j.blocking ? "out" : ""} ${moved ? "moved" : ""}" data-bj="${j.id}" title="${esc(j.building + " " + j.room + " — " + (j.description || ""))}">
       <div class="bwhat">${esc(shortWhat(j))}</div>
       <div class="bmeta"><span>${esc(fmtH(jobMins(j)))}</span><span class="bday ${late ? "sooner" : ""}">${j.status === "waiting" ? "Waiting" : !j.assignee ? "No day yet" : dayTxt(d)}</span></div>
       <div class="bwhere">${esc(j.building)} ${esc(j.room || "")}${moved ? ` · <b>moved</b>` : ""}</div>
@@ -1772,7 +1772,7 @@ function renderBoard() {
       ${n ? `<button class="btn light small" id="bReset">Undo all moves (${n})</button>` : ""}
       ${realMoves.length ? `<button class="btn green small" id="bSave">Save ${realMoves.length} move${realMoves.length === 1 ? "" : "s"} between the team</button>` : ""}
     </div>
-    <p class="muted noprint" style="font-size:13px;margin:0 4px 8px">Tap a job to change its time, or drag it (or tap it) to another person to see how the dates change. Moves are only a "what if" until you save them. Jobs given to Extra 1 or Extra 2 are never saved — they show what an extra person would change. Green dates are sooner than now.</p>
+    <p class="muted noprint" style="font-size:13px;margin:0 4px 8px">Tap a job to change its time. Drag a job to another person (on a phone: hold it for a moment, then drag), or tap it and pick a name, to see how the dates change. Moves are only a "what if" until you save them. Jobs given to Extra 1 or Extra 2 are never saved — they show what an extra person would change. Green dates are sooner than now.</p>
     <div class="board">${cols.map((c) => `<div class="bcol" data-col="${c.id}">${head(c)}<div class="bjobs">${colJobs(c).map(card).join("") || `<div class="bempty">–</div>`}</div></div>`).join("")}</div>`;
 
   const moveTo = (id, to) => {
@@ -1780,10 +1780,52 @@ function renderBoard() {
     if (to === orig) delete moves[id]; else moves[id] = to || null;
     renderBoard();
   };
+  // our own drag (works with a mouse, a trackpad, Safari, phones and iPads):
+  // mouse — press and move; finger — hold for a moment, then move
+  let dragged = false;
   document.querySelectorAll("[data-bj]").forEach((el) => {
-    el.ondragstart = (e) => { e.dataTransfer.setData("text/plain", el.dataset.bj); el.classList.add("drag"); };
-    el.ondragend = () => el.classList.remove("drag");
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button) return;
+      const sx = e.clientX, sy = e.clientY, touch = e.pointerType !== "mouse";
+      let ghost = null, armed = !touch, timer = null, over = null;
+      dragged = false;
+      if (touch) timer = setTimeout(() => { armed = true; el.classList.add("drag"); navigator.vibrate && navigator.vibrate(20); }, 350);
+      const begin = (x, y) => {
+        ghost = el.cloneNode(true); ghost.classList.add("ghost");
+        ghost.style.width = el.offsetWidth + "px"; document.body.appendChild(ghost);
+        el.classList.add("drag"); dragged = true; move(x, y);
+      };
+      const move = (x, y) => {
+        ghost.style.left = x - 20 + "px"; ghost.style.top = y - 15 + "px";
+        ghost.style.display = "none";
+        const col = document.elementFromPoint(x, y)?.closest(".bcol");
+        ghost.style.display = "";
+        if (over !== col) { over && over.classList.remove("over"); over = col; over && over.classList.add("over"); }
+      };
+      const onMove = (ev) => {
+        if (!ghost) {
+          const far = Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) > 6;
+          if (!far) return;
+          if (!armed) { clearTimeout(timer); return cleanup(); } // finger moved before the hold: let the page scroll
+          begin(ev.clientX, ev.clientY);
+        } else move(ev.clientX, ev.clientY);
+        ev.preventDefault();
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", cleanup); el.removeEventListener("touchmove", stopScroll);
+        el.classList.remove("drag"); ghost && ghost.remove(); over && over.classList.remove("over");
+      };
+      const onUp = () => { const to = over; const was = !!ghost; cleanup(); if (was && to) moveTo(el.dataset.bj, to.dataset.col); };
+      const stopScroll = (ev) => { if (armed) ev.preventDefault(); };
+      el.addEventListener("touchmove", stopScroll, { passive: false });
+      window.addEventListener("pointermove", onMove, { passive: false });
+      window.addEventListener("pointerup", onUp); window.addEventListener("pointercancel", cleanup);
+    });
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
     el.onclick = () => {
+      if (dragged) { dragged = false; return; }
       const j = b.jobs.find((x) => x.id === el.dataset.bj);
       const orig = state.jobs.find((x) => x.id === j.id);
       openSheet(`<h2>${esc(j.building)} · ${esc(j.room || "")}</h2>
@@ -1811,11 +1853,6 @@ function renderBoard() {
         s.querySelector("#bMinSave").onclick = () => setTime(Math.round(+s.querySelector("#bMin").value * 60));
       });
     };
-  });
-  document.querySelectorAll(".bcol").forEach((col) => {
-    col.ondragover = (e) => { e.preventDefault(); col.classList.add("over"); };
-    col.ondragleave = () => col.classList.remove("over");
-    col.ondrop = (e) => { e.preventDefault(); col.classList.remove("over"); const id = e.dataTransfer.getData("text/plain"); if (id) moveTo(id, col.dataset.col); };
   });
   $("#bPrint").onclick = () => window.print();
   $("#bAuto").onclick = () => {

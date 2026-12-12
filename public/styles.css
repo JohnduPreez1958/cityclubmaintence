@@ -367,3 +367,5 @@ body.navtop .toast { bottom: 24px; }
 main:has(.board) { max-width: 1500px; }
 #bPrint { flex: 0 0 auto; }
 .bstats + .row > .btn { flex: 0 1 auto; }
+.bcard { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.bcard.ghost { position: fixed; z-index: 50; pointer-events: none; opacity: .9; box-shadow: 0 8px 20px rgba(0,0,0,.2); transform: rotate(2deg); cursor: grabbing; }
