@@ -1787,7 +1787,7 @@ function renderBoard() {
     el.addEventListener("pointerdown", (e) => {
       if (e.button) return;
       const sx = e.clientX, sy = e.clientY, touch = e.pointerType !== "mouse";
-      let ghost = null, armed = !touch, timer = null, over = null;
+      let ghost = null, armed = !touch, timer = null, over = null, scrollTimer = null, lastX = 0, lastY = 0;
       dragged = false;
       if (touch) timer = setTimeout(() => { armed = true; el.classList.add("drag"); navigator.vibrate && navigator.vibrate(20); }, 350);
       const begin = (x, y) => {
@@ -1797,9 +1797,16 @@ function renderBoard() {
       };
       const move = (x, y) => {
         ghost.style.left = x - 20 + "px"; ghost.style.top = y - 15 + "px";
-        ghost.style.display = "none";
-        const col = document.elementFromPoint(x, y)?.closest(".bcol");
-        ghost.style.display = "";
+        // the column under the finger/pointer, going by left–right position only,
+        // so letting go anywhere above or below a short column still counts
+        const board = document.querySelector(".board");
+        const col = [...document.querySelectorAll(".bcol")].find((c) => { const r = c.getBoundingClientRect(); return x >= r.left - 4 && x <= r.right + 4; }) || null;
+        // near the board's left/right edge: scroll it so the extra columns come into view
+        const br = board.getBoundingClientRect();
+        clearInterval(scrollTimer);
+        const edge = x > br.right - 50 ? 1 : x < br.left + 50 ? -1 : 0;
+        if (edge) scrollTimer = setInterval(() => { board.scrollLeft += edge * 14; move(lastX, lastY); }, 30);
+        lastX = x; lastY = y;
         if (over !== col) { over && over.classList.remove("over"); over = col; over && over.classList.add("over"); }
       };
       const onMove = (ev) => {
@@ -1812,7 +1819,7 @@ function renderBoard() {
         ev.preventDefault();
       };
       const cleanup = () => {
-        clearTimeout(timer);
+        clearTimeout(timer); clearInterval(scrollTimer);
         window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", cleanup); el.removeEventListener("touchmove", stopScroll);
         el.classList.remove("drag"); ghost && ghost.remove(); over && over.classList.remove("over");

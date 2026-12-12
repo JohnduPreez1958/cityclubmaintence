@@ -341,7 +341,7 @@ body.navtop .toast { bottom: 24px; }
 .bstats small { display: block; color: var(--muted); font-size: 12px; }
 .bstats b { font-size: 16px; }
 .sooner { color: var(--green); }
-.board { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; align-items: flex-start; }
+.board { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; align-items: stretch; min-height: 60vh; }
 .bcol { flex: 1 0 150px; min-width: 150px; background: #f6f5f1; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; }
 .bcol.over { outline: 2px dashed var(--gold, #c9a227); }
 .bhead { padding: 4px 4px 8px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
