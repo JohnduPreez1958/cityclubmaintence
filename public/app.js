@@ -1772,7 +1772,7 @@ function renderBoard() {
       ${n ? `<button class="btn light small" id="bReset">Undo all moves (${n})</button>` : ""}
       ${realMoves.length ? `<button class="btn green small" id="bSave">Save ${realMoves.length} move${realMoves.length === 1 ? "" : "s"} between the team</button>` : ""}
     </div>
-    <p class="muted noprint" style="font-size:13px;margin:0 4px 8px">Drag a job to another person (or tap it) to see how the dates change. Moves are only a "what if" until you save them. Jobs given to Extra 1 or Extra 2 are never saved — they show what an extra person would change. Green dates are sooner than now.</p>
+    <p class="muted noprint" style="font-size:13px;margin:0 4px 8px">Tap a job to change its time, or drag it (or tap it) to another person to see how the dates change. Moves are only a "what if" until you save them. Jobs given to Extra 1 or Extra 2 are never saved — they show what an extra person would change. Green dates are sooner than now.</p>
     <div class="board">${cols.map((c) => `<div class="bcol" data-col="${c.id}">${head(c)}<div class="bjobs">${colJobs(c).map(card).join("") || `<div class="bempty">–</div>`}</div></div>`).join("")}</div>`;
 
   const moveTo = (id, to) => {
@@ -1789,10 +1789,26 @@ function renderBoard() {
       openSheet(`<h2>${esc(j.building)} · ${esc(j.room || "")}</h2>
         <p style="margin:4px 0">${esc(j.description || catLabel(j.category))}</p>
         <p class="muted" style="margin:4px 0 12px">~${fmtH(jobMins(j))} · reported ${ago(j.createdAt)} · now with <b>${esc(teamName(orig.assignee) || "nobody")}</b></p>
+        <div class="muted" style="font-size:13px;margin-bottom:6px">Time needed (this is saved on the job):</div>
+        <div class="chips">${[15, 30, 45, 60, 90, 120, 180, 240, 480].map((m) => `<button class="chip ${m === jobMins(j) ? "on" : ""}" data-min="${m}">${fmtH(m)}</button>`).join("")}</div>
+        <div class="row" style="margin:6px 0 14px;align-items:center"><input id="bMin" type="number" min="0.25" max="40" step="0.25" value="${Math.round(jobMins(j) / 15) / 4}" style="max-width:110px"> <span>hours</span>
+          <button class="btn gold small" id="bMinSave" style="flex:0 0 auto">Save time</button></div>
         <div class="muted" style="font-size:13px;margin-bottom:6px">Try it with:</div>
         <div class="chips">${b.people.map((p) => `<button class="chip ${p.id === (j.assignee || "") ? "on" : ""}" data-to="${p.id}">${esc(p.name)}</button>`).join("")}</div>
         <button class="btn light block" data-close style="margin-top:14px">Close</button>`, (s) => {
         s.querySelectorAll("[data-to]").forEach((c) => (c.onclick = () => { $("#sheet").classList.add("hidden"); moveTo(j.id, c.dataset.to); }));
+        const setTime = async (m) => {
+          if (!(m >= 10 && m <= 2400)) return toast("Time must be between 10 minutes and 40 hours");
+          try {
+            const { job: u } = await api(`jobs/${j.id}/update`, { method: "POST", body: { action: "estimate", minutes: m } });
+            state.jobs = state.jobs.map((x) => (x.id === u.id ? u : x));
+            $("#sheet").classList.add("hidden");
+            toast(`${j.building} ${j.room || ""}: ${fmtH(m)}`);
+            state.plan = buildPlan(); renderBoard();
+          } catch (e) { toast(e.message); }
+        };
+        s.querySelectorAll("[data-min]").forEach((c) => (c.onclick = () => setTime(+c.dataset.min)));
+        s.querySelector("#bMinSave").onclick = () => setTime(Math.round(+s.querySelector("#bMin").value * 60));
       });
     };
   });
