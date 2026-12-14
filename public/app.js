@@ -63,8 +63,8 @@ function suggest(building, cat) {
   // mirrors lib/config.mjs suggestAssignee: the building's usual person if they can do it and aren't off,
   // otherwise whoever can do it, isn't off today and has the fewest open jobs
   if (cat === "missing") return null;
-  const team = state.config.team, wd = new Date().getDay();
-  const off = new Set(team.filter((t) => dayOffOf(t.id) === wd).map((t) => t.id));
+  const team = state.config.team;
+  const off = new Set(team.filter((t) => offOn(t.id, new Date())).map((t) => t.id));
   const open = {}; for (const j of state.jobs || []) if (j.status !== "done" && j.assignee) open[j.assignee] = (open[j.assignee] || 0) + 1;
   const able = team.filter((t) => !t.external && (t.can || []).includes(cat));
   if (!able.length) return null;
@@ -83,6 +83,10 @@ const jobMins = (j) => j.minutes || (state.config.categories.find((c) => c.id ==
 const fmtH = (m) => (!m ? "0 h" : m >= 60 ? Math.round(m / 6) / 10 + " h" : Math.round(m) + " min");
 const workers = () => state.config.team.filter((t) => !t.external);
 const dayOffOf = (id) => { const v = (state.config.settings.daysOff || {})[id]; return v === undefined ? null : v; };
+// off on this date: his weekly day off, unless a manager marked him "working today" for that date
+const ymdOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const workingOn = (id, d) => ((state.config.settings.workingOn || {})[id] || null) === ymdOf(d);
+const offOn = (id, d) => dayOffOf(id) === d.getDay() && !workingOn(id, d);
 function dateAt(d, now = new Date()) { const x = new Date(now); x.setHours(12, 0, 0, 0); x.setDate(x.getDate() + d); return x; }
 function dayLabel(d, short) {
   if (d === 0) return "Today";
@@ -91,7 +95,7 @@ function dayLabel(d, short) {
   return short ? DAYS[x.getDay()].slice(0, 3) + " " + x.getDate() : DAYS[x.getDay()] + " " + x.getDate() + " " + x.toLocaleString([], { month: "short" });
 }
 function capacity(id, d, now) {
-  if (dayOffOf(id) === dateAt(d, now).getDay()) return 0;
+  if (offOn(id, dateAt(d, now))) return 0;
   const { start, end } = state.config.work;
   if (d > 0) return (end - start) * 60;
   const n = now.getHours() * 60 + now.getMinutes();
@@ -207,7 +211,7 @@ function advise(plan) {
   for (const w of workers()) {
     const cap = capacity(w.id, 0, now);
     const booked = plan.person[w.id].used[0] || 0;
-    if (dayOffOf(w.id) === dateAt(0, now).getDay()) { warnings.push({ level: "info", text: `${w.name} is off today.` }); continue; }
+    if (offOn(w.id, dateAt(0, now))) { warnings.push({ level: "info", text: `${w.name} is off today.` }); continue; }
     if (cap >= 120 && booked < cap / 2) warnings.push({ level: "amber", text: `${w.name} is not fully allocated: ${fmtH(booked)} of work booked, ${fmtH(cap - booked)} still free today.` });
     if (plan.person[w.id].lastDay >= 2) warnings.push({ level: "red", text: `${w.name} is over-allocated: booked until ${dayLabel(plan.person[w.id].lastDay).toLowerCase()}.` });
   }
@@ -424,7 +428,8 @@ function loginView() {
 
 // ---------- report form
 function freshForm() {
-  return { building: state.form?.building || "", room: "", category: "", blocking: null, description: "", photos: [], videos: [], assignee: undefined, supervisor: "" };
+  const keepWho = state.form && state.form.picked;
+  return { building: state.form?.building || "", room: "", category: "", blocking: null, description: "", photos: [], videos: [], assignee: keepWho ? state.form.assignee : undefined, picked: !!keepWho, supervisor: "" };
 }
 function renderReport() {
   if (!state.form) state.form = freshForm();
@@ -489,16 +494,17 @@ function renderReport() {
   `;
 
   const keep = () => { f.room = $("#room").value; f.description = $("#desc").value; };
-  document.querySelectorAll("[data-b]").forEach((b) => (b.onclick = () => { keep(); f.building = b.dataset.b; f.assignee = undefined; renderReport(); }));
+  // a person the manager picked under "Send to" stays picked; otherwise the suggestion follows the building and job
+  document.querySelectorAll("[data-b]").forEach((b) => (b.onclick = () => { keep(); f.building = b.dataset.b; if (!f.picked) f.assignee = undefined; renderReport(); }));
   document.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => {
     keep();
     f.category = b.dataset.c;
-    f.assignee = undefined;
+    if (!f.picked) f.assignee = undefined;
     if (f.blocking === null) f.blocking = !!cfg.categories.find((c) => c.id === f.category).blocking;
     renderReport();
   }));
   document.querySelectorAll("[data-y]").forEach((b) => (b.onclick = () => { keep(); f.blocking = b.dataset.y === "1"; renderReport(); }));
-  if ($("#assignee")) $("#assignee").onchange = (e) => { keep(); f.assignee = e.target.value || null; };
+  if ($("#assignee")) $("#assignee").onchange = (e) => { keep(); f.assignee = e.target.value || null; f.picked = true; };
   if ($("#supervisor")) $("#supervisor").onchange = (e) => { keep(); f.supervisor = e.target.value; };
   document.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => { keep(); f.photos.splice(+b.dataset.rm, 1); renderReport(); }));
   document.querySelectorAll("[data-retry]").forEach((b) => (b.onclick = () => { keep(); f.photos.splice(+b.dataset.retry, 1); renderReport(); toast("Take or add the photo again"); }));
@@ -564,7 +570,7 @@ function renderReport() {
       else if (isMgr) body.assignee = assignee || "";
       const { job } = await api("jobs", { method: "POST", body });
       if (job.category === "missing") (state.missing = state.missing || []).unshift(job); else state.jobs.unshift(job);
-      state.form = null;
+      state.form = f.picked ? { ...freshForm(), building: "" } : null; // keeps "Send to" for the next report
       renderSent(job);
     } catch (err) {
       errEl.textContent = err.message;
@@ -820,7 +826,7 @@ function renderMine() {
   const unassigned = state.jobs.filter((j) => isActive(j) && !j.assignee).sort((a, b) => (myBuildings.includes(b.building) - myBuildings.includes(a.building)) || byPriority(a, b));
   const now = new Date();
   const doneToday = state.jobs.filter((j) => j.status === "done" && j.assignee === me && j.doneAt && sameDay(j.doneAt, now));
-  const off = dayOffOf(me) === now.getDay();
+  const off = offOn(me, now);
   const groups = {};
   for (const j of planned) (groups[plan.jobDay[j.id] ?? 0] = groups[plan.jobDay[j.id] ?? 0] || []).push(j);
   const days = Object.keys(groups).map(Number).sort((a, b) => a - b);
@@ -833,7 +839,9 @@ function renderMine() {
   const used = plan.person[me] ? plan.person[me].used : [];
 
   $("#app").innerHTML = `
-    ${off ? `<div class="goes-to" style="margin-bottom:10px">Today is your day off. These jobs are for your next working days.</div>` : ""}
+    ${off ? `<div class="goes-to" style="margin-bottom:10px">Today is your day off. These jobs are for your next working days.
+      ${state.user.role === "manager" ? `<br><button class="btn green small" id="workToday" style="margin-top:8px">I'm working today</button>` : `<br><span class="muted">Working today anyway? Ask a manager to tap "He's working today" on the Planner.</span>`}</div>`
+      : dayOffOf(me) === now.getDay() && workingOn(me, now) ? `<div class="goes-to" style="margin-bottom:10px">Working on your day off today — thank you. <button class="btn light small" id="workToday">Undo</button></div>` : ""}
     ${total ? `<div class="progress-wrap"><div class="progress"><div style="width:${pct}%"></div></div>
       <div class="progress-text"><b>${doneToday.length} of ${total}</b> done today${todayLeft ? ` · about ${fmtH(used[0] || 0)} of work left` : " · all done 👍"}</div></div>` : ""}
     ${next ? handyCard(next, { next: true }) : `<div class="empty">No jobs for you right now. 👍</div>`}
@@ -842,6 +850,17 @@ function renderMine() {
     ${unassigned.length ? `<h3>Nobody has these yet</h3>${unassigned.map((j) => handyCard(j)).join("")}` : ""}
     ${doneToday.length ? `<h3>Fixed today</h3><div class="card">${doneToday.sort((a, b) => b.doneAt - a.doneAt).map((j) => `<div class="doneline">✓ ${esc(j.building)} ${esc(j.room)} — ${esc(catLabel(j.category))} <span class="muted">${shortTime(j.doneAt)}</span></div>`).join("")}</div>` : ""}`;
   wireCards();
+  if ($("#workToday")) $("#workToday").onclick = () => setWorkingToday(me, !workingOn(me, now));
+}
+
+// a man who comes in on his day off: the plan gives him today's hours, new jobs can default to him
+async function setWorkingToday(id, on) {
+  try {
+    const r = await api("settings", { method: "POST", body: { workingOn: { [id]: on ? ymdOf(new Date()) : null } } });
+    state.config.settings = r.settings;
+    toast(on ? `${teamName(id)} is working today` : `${teamName(id)} is off today`);
+    state.plan = buildPlan(); render();
+  } catch (e) { toast(e.message); }
 }
 
 function renderPlanner() {
@@ -852,7 +871,7 @@ function renderPlanner() {
   const full = (state.config.work.end - state.config.work.start) * 60;
   const cell = (w, d) => {
     const cap = d === 0 ? capacity(w.id, 0, plan.now) : capacity(w.id, d, plan.now);
-    if (dayOffOf(w.id) === dateAt(d).getDay()) return `<td class="off">Off</td>`;
+    if (offOn(w.id, dateAt(d))) return `<td class="off">Off</td>`;
     const u = plan.person[w.id].used[d] || 0;
     const pct = cap ? u / cap : u ? 1 : 0;
     const cls = !cap ? "gone" : pct >= 0.99 ? "full" : pct >= 0.5 ? "mid" : d === 0 ? "low" : "free";
@@ -880,7 +899,9 @@ function renderPlanner() {
     <h3>Days off</h3>
     <div class="card">
       ${ws.map((w) => `<div class="dayoff"><span>${esc(w.name)}</span><select data-off="${w.id}">
-        <option value="">Not set</option>${DAYS.map((n, i) => `<option value="${i}" ${dayOffOf(w.id) === i ? "selected" : ""}>${n}</option>`).join("")}</select></div>`).join("")}
+        <option value="">Not set</option>${DAYS.map((n, i) => `<option value="${i}" ${dayOffOf(w.id) === i ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+        ${dayOffOf(w.id) === new Date().getDay() ? `<div class="dayoff" style="margin-top:-4px"><span class="muted" style="font-size:13px">Today is ${esc(w.name)}'s day off</span>
+          <button class="btn small ${workingOn(w.id, new Date()) ? "green" : "light"}" data-workon="${w.id}">${workingOn(w.id, new Date()) ? "✓ Working today" : "He's working today"}</button></div>` : ""}`).join("")}
       <button class="btn gold block" id="saveOff" style="margin-top:12px">Save days off</button>
     </div>
     <h3>Staff logins</h3>
@@ -907,6 +928,7 @@ function renderPlanner() {
     });
   }));
   renderStaffLogins();
+  document.querySelectorAll("[data-workon]").forEach((b) => (b.onclick = () => setWorkingToday(b.dataset.workon, !workingOn(b.dataset.workon, new Date()))));
   $("#saveOff").onclick = async () => {
     const daysOff = {};
     document.querySelectorAll("[data-off]").forEach((s) => (daysOff[s.dataset.off] = s.value === "" ? null : +s.value));
@@ -982,7 +1004,7 @@ function trackingStart() {
 function budgetFor(id, d) {
   const { start, end } = state.config.work;
   const ts = trackingStart();
-  if (dayOffOf(id) === d.getDay() || !ts || d < ts) return 0;
+  if (offOn(id, d) || !ts || d < ts) return 0;
   const now = new Date();
   if (sameDay(now.getTime(), d)) {
     const n = now.getHours() * 60 + now.getMinutes();
@@ -1028,7 +1050,7 @@ function detailSection(w, from, to, periodLabel) {
   const dayRows = days.map((d) => {
     const f = fixedOn(w.id, d);
     const b = budgetFor(w.id, d), dn = f.reduce((s, j) => s + jobMins(j), 0);
-    return { d, b, dn, n: f.length, off: dayOffOf(w.id) === d.getDay() };
+    return { d, b, dn, n: f.length, off: offOn(w.id, d) };
   });
   const B = dayRows.reduce((s, r) => s + r.b, 0), DN = dayRows.reduce((s, r) => s + r.dn, 0);
   const workDays = dayRows.filter((r) => r.b > 0).length;
@@ -1124,7 +1146,7 @@ async function renderDaily() {
       <tr><th class="num">Budget</th><th class="num">Done</th><th class="num">Jobs</th><th class="num">Over / under</th>
         <th class="num">Budget</th><th class="num">Done</th><th class="num">Over / under</th>
         <th class="num">Budget</th><th class="num">Done</th><th class="num">Over / under</th></tr>
-      ${rows.map((r) => `<tr><th>${esc(r.w.name)}${dayOffOf(r.w.id) === D.getDay() ? ` <span class="muted" style="font-weight:400">(off)</span>` : ""}</th>
+      ${rows.map((r) => `<tr><th>${esc(r.w.name)}${offOn(r.w.id, D) ? ` <span class="muted" style="font-weight:400">(off)</span>` : ""}</th>
         <td class="num">${fmtH(r.day.budget)}</td><td class="num">${fmtH(r.day.done)}</td><td class="num">${r.day.jobs}</td>${vcell(r.day)}
         <td class="num">${fmtH(r.wtd.budget)}</td><td class="num">${fmtH(r.wtd.done)}</td>${vcell(r.wtd)}
         <td class="num">${fmtH(r.mtd.budget)}</td><td class="num">${fmtH(r.mtd.done)}</td>${vcell(r.mtd)}
@@ -1149,7 +1171,7 @@ async function renderDaily() {
     <div class="weekwrap"><table class="rep plan7">
       <thead><tr><th></th>${Array.from({ length: NDAYS }, (_, d) => `<th>${dayLabel(d, true)}</th>`).join("")}</tr></thead>
       ${ws.map((w) => `<tr><th>${esc(w.name)}</th>${Array.from({ length: NDAYS }, (_, d) => {
-        if (dayOffOf(w.id) === dateAt(d).getDay()) return `<td class="offc">Off</td>`;
+        if (offOn(w.id, dateAt(d))) return `<td class="offc">Off</td>`;
         const js = plan.person[w.id].jobsByDay[d] || [];
         const used = plan.person[w.id].used[d] || 0;
         const cap = capacity(w.id, d, plan.now);
@@ -1356,7 +1378,7 @@ function renderCalendar() {
       <div class="ccol gutter"><div class="chead"></div><div class="cbody" style="height:${H}px">
         ${Array.from({ length: end - start + 1 }, (_, i) => `<div class="hr" style="top:${i * 60 * PX}px">${start + i}:00</div>`).join("")}</div></div>
       ${ws.map((w) => {
-        const off = dayOffOf(w.id) === day.getDay();
+        const off = offOn(w.id, day);
         const used = d >= 0 ? (plan.person[w.id].used[d] || 0) : 0;
         return `<div class="ccol"><div class="chead"><b>${esc(w.name)}</b><small>${off ? "Off" : d >= 0 ? fmtH(used) + " booked" : ""}</small></div>
           <div class="cbody ${off ? "off" : ""}" data-w="${w.id}" ${off ? "data-off=\"1\"" : ""} style="height:${H}px">
@@ -1723,7 +1745,11 @@ function autoSpread(moves) {
   return moves;
 }
 function renderBoard() {
-  const moves = (state.boardMoves = state.boardMoves || {});
+  if (!state.boardMoves) { try { state.boardMoves = JSON.parse(localStorage.getItem("ccm-board-" + state.user.name) || "{}"); } catch { state.boardMoves = {}; } }
+  const moves = state.boardMoves;
+  // drop moves for jobs that are finished, gone, or already with that person
+  for (const id of Object.keys(moves)) { const j = state.jobs.find((x) => x.id === id); if (!j || !isActive(j) || (j.assignee || null) === moves[id]) delete moves[id]; }
+  try { localStorage.setItem("ccm-board-" + state.user.name, JSON.stringify(moves)); } catch {}
   const now = boardPlan({});
   const b = Object.keys(moves).length ? boardPlan(moves) : now;
   const unassigned = b.jobs.filter((j) => isActive(j) && !j.assignee);
@@ -1772,7 +1798,7 @@ function renderBoard() {
       ${n ? `<button class="btn light small" id="bReset">Undo all moves (${n})</button>` : ""}
       ${realMoves.length ? `<button class="btn green small" id="bSave">Save ${realMoves.length} move${realMoves.length === 1 ? "" : "s"} between the team</button>` : ""}
     </div>
-    <p class="muted noprint" style="font-size:13px;margin:0 4px 8px">Tap a job to change its time. Drag a job to another person (on a phone: hold it for a moment, then drag), or tap it and pick a name, to see how the dates change. Moves are only a "what if" until you save them. Jobs given to Extra 1 or Extra 2 are never saved — they show what an extra person would change. Green dates are sooner than now.</p>
+    <p class="muted noprint" style="font-size:13px;margin:0 4px 8px">Tap a job to change its time. Drag a job to another person (on a phone: hold it for a moment, then drag), or tap it and pick a name, to see how the dates change. Your moves stay on this board (on this phone or computer) until you tap "Undo all moves". They are a plan only: the men still see the jobs under their old names until you save a move between the team. Extra 1 and Extra 2 are not real people, so jobs on them can't be saved — to give a job to someone, drag it to his own column and tap Save. Green dates are sooner than now.</p>
     <div class="board">${cols.map((c) => `<div class="bcol" data-col="${c.id}">${head(c)}<div class="bjobs">${colJobs(c).map(card).join("") || `<div class="bempty">–</div>`}</div></div>`).join("")}</div>`;
 
   const moveTo = (id, to) => {
