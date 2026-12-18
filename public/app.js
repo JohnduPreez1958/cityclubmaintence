@@ -56,6 +56,9 @@ const teamName = (id) => (state.config.team.find((t) => t.id === id) || {}).name
 const catLabel = (id) => (state.config.categories.find((c) => c.id === id) || {}).label || id;
 const videoUrl = (key) => `/api/videos/${encodeURIComponent(key)}?t=${encodeURIComponent(state.token)}`;
 const photoUrl = (key) => `/api/photos/${encodeURIComponent(key)}?t=${encodeURIComponent(state.token)}`;
+// lists show the small version (about 20 KB instead of 250 KB); tapping opens the full photo
+const smallUrl = (key) => photoUrl(key) + "&s=1";
+const thumbImg = (key, alt = "") => `<img src="${smallUrl(key)}" data-full="${photoUrl(key)}" data-k="${key}" alt="${alt}" loading="lazy" decoding="async">`;
 const isActive = (j) => j.status !== "done";
 const byPriority = (a, b) => (b.blocking - a.blocking) || (a.createdAt - b.createdAt);
 
@@ -277,6 +280,7 @@ async function uploadPhoto(file) {
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) { logout(); throw new Error("Please log in again"); }
       if (!res.ok) throw new Error(data.error || "Photo upload failed");
+      makeSmall(data.key, blob); // in the background
       return { key: data.key, dataUrl: preview };
     } catch (e) {
       last = e;
@@ -285,6 +289,52 @@ async function uploadPhoto(file) {
     }
   }
   throw new Error((last && last.message ? last.message : "Photo upload failed") + " — check the signal and try again");
+}
+
+// ---------- small photos for the job lists
+const smallDone = new Set();
+async function shrinkTo(src, max = 320) {
+  const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+  const k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+  c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+  return new Promise((r) => c.toBlob(r, "image/jpeg", 0.6));
+}
+async function makeSmall(key, from) {
+  if (!key || smallDone.has(key)) return;
+  smallDone.add(key);
+  try {
+    let src = from;
+    if (from instanceof Blob) src = await createImageBitmap(from).catch(() => null) || await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(from); });
+    const small = await shrinkTo(src);
+    if (!small) return;
+    await fetch(`/api/photos/${encodeURIComponent(key)}/small`, { method: "POST", headers: { authorization: "Bearer " + state.token, "content-type": "image/jpeg" }, body: small });
+  } catch { /* not important — the full photo still shows */ }
+}
+// a list picture that arrived full size (an older photo with no small version yet): make the small one now, once
+function wireSmall(root = document) {
+  root.querySelectorAll("img[data-k]").forEach((img) => {
+    const check = () => { if (img.naturalWidth > 400) makeSmall(img.dataset.k, img); };
+    if (img.complete && img.naturalWidth) check(); else img.addEventListener("load", check, { once: true });
+  });
+}
+// managers' phones/computers make small versions for all open jobs in the background, a few at a time,
+// so the maintenance men's phones never have to download the big ones just to show the list
+async function warmSmall() {
+  if (!state.user || state.user.role !== "manager" || warmSmall.busy) return;
+  warmSmall.busy = true;
+  const keys = [...state.jobs, ...(state.missing || [])].filter((j) => j.status !== "done")
+    .flatMap((j) => [...(j.photos && j.photos.length ? j.photos : [j.photo]), j.afterPhoto]).filter((k) => k && !smallDone.has(k));
+  for (const k of keys.slice(0, 60)) {
+    await new Promise((done) => {
+      const i = new Image();
+      i.onload = async () => { if (i.naturalWidth > 400) await makeSmall(k, i); else smallDone.add(k); done(); };
+      i.onerror = () => done();
+      i.src = smallUrl(k);
+    });
+  }
+  warmSmall.busy = false;
 }
 
 // ---------- session
@@ -302,6 +352,8 @@ async function start() {
     state.user = state.config.user;
     if (!state.tab) state.tab = defaultTab();
     await loadJobs();
+    lastJobsSig = jobsSig();
+    setTimeout(warmSmall, 3000);
   } catch (e) {
     /* api() logs out on 401 */
   }
@@ -629,9 +681,9 @@ function jobCard(j) {
     </div>
     ${j.description ? `<div class="desc">${esc(j.description)}</div>` : ""}
     ${j.photo || j.afterPhoto ? `<div class="thumbs">
-      ${(j.photos && j.photos.length ? j.photos : [j.photo]).filter(Boolean).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="Problem photo" loading="lazy">`).join("")}
+      ${(j.photos && j.photos.length ? j.photos : [j.photo]).filter(Boolean).map((k) => thumbImg(k, "Problem photo")).join("")}
       ${(j.videos || []).map((k) => `<button class="vbtn" data-video="${k}">▶ Video</button>`).join("")}
-      ${j.afterPhoto ? `<img src="${photoUrl(j.afterPhoto)}" data-full="${photoUrl(j.afterPhoto)}" alt="After photo" loading="lazy">` : ""}
+      ${j.afterPhoto ? thumbImg(j.afterPhoto, "After photo") : ""}
     </div>` : ""}
     <div class="meta">Reported by ${esc(j.createdBy)}${j.status === "done" ? ` · fixed by ${esc(j.doneBy)} ${ago(j.doneAt)}` : ""}</div>
     <details class="hist"><summary>History (${j.history.length})</summary><ul>
@@ -793,7 +845,7 @@ function handyCard(j, opts = {}) {
       <span class="badge b-time">~${fmtH(jobMins(j))}</span>
     </div>
     ${j.description ? `<div class="desc">${esc(j.description)}</div>` : ""}
-    ${j.photo ? `<div class="thumbs">${(j.photos && j.photos.length ? j.photos : [j.photo]).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="Problem photo" loading="lazy">`).join("")}${(j.videos || []).map((k) => `<button class="vbtn" data-video="${k}">▶ Video</button>`).join("")}</div>` : ""}
+    ${j.photo ? `<div class="thumbs">${(j.photos && j.photos.length ? j.photos : [j.photo]).map((k) => thumbImg(k, "Problem photo")).join("")}${(j.videos || []).map((k) => `<button class="vbtn" data-video="${k}">▶ Video</button>`).join("")}</div>` : ""}
     ${primary}
     ${more}
   </div>`;
@@ -1559,11 +1611,22 @@ async function renderStaffLogins() {
   } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
 }
 
-// refresh every minute while the app is open (not while typing a report or using a pop-up)
+// refresh every minute while the app is open (not while typing a report or using a pop-up).
+// Only redraw the screen when something actually changed — redrawing all the cards is slow on cheaper phones.
+let lastJobsSig = "";
+const jobsSig = () => JSON.stringify([state.jobs, state.missing]);
 setInterval(async () => {
   if (!state.user || document.hidden || state.tab === "report" || !$("#sheet").classList.contains("hidden")) return;
-  try { await loadJobs(); state.allJobs = null; state.recurring = null; render(); } catch {}
+  try {
+    await loadJobs();
+    const sig = jobsSig();
+    if (sig === lastJobsSig) return;
+    lastJobsSig = sig; state.allJobs = null; state.recurring = null; render();
+    setTimeout(warmSmall, 2000);
+  } catch {}
 }, 60000);
+// every picture that appears in a list gets its small version checked
+new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.querySelectorAll) wireSmall(n); }).observe(document.body, { childList: true, subtree: true });
 
 start();
 
@@ -1575,7 +1638,7 @@ function missingCard(j, mgr) {
       <div class="what">${esc(j.description || "Missing item")}</div></div>
       <div class="muted" style="font-size:13px">${ago(j.createdAt)}</div></div>
     <div class="badges">${j.status === "done" ? `<span class="badge b-done">Replaced ${ago(j.doneAt)} by ${esc(j.doneBy)}</span>` : j.supervisor ? `<span class="badge b-who">${esc(j.supervisor)}</span>` : `<span class="badge b-none">No supervisor yet</span>`}</div>
-    ${(j.photos || []).length || j.afterPhoto ? `<div class="thumbs">${(j.photos || []).map((k) => `<img src="${photoUrl(k)}" data-full="${photoUrl(k)}" alt="" loading="lazy">`).join("")}${j.afterPhoto ? `<img src="${photoUrl(j.afterPhoto)}" data-full="${photoUrl(j.afterPhoto)}" alt="Replaced" loading="lazy">` : ""}</div>` : ""}
+    ${(j.photos || []).length || j.afterPhoto ? `<div class="thumbs">${(j.photos || []).map((k) => thumbImg(k)).join("")}${j.afterPhoto ? thumbImg(j.afterPhoto, "Replaced") : ""}</div>` : ""}
     <div class="meta">Reported by ${esc(j.createdBy)}${j.doneNote ? ` · “${esc(j.doneNote)}”` : ""}</div>
     ${mgr && j.status !== "done" ? `<div class="row wrap" style="margin-top:8px">
       <select class="t" data-sup="${j.id}" style="max-width:200px"><option value="">Any supervisor</option>${sups.map((n) => `<option ${j.supervisor === n ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
