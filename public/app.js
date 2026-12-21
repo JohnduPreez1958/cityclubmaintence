@@ -1969,3 +1969,28 @@ function renderBoard() {
     render();
   };
 }
+
+// ---------- "From gallery" next to every camera button.
+// On some phones (e.g. Redmi with little free space) Android closes the browser while the camera is open, so the
+// photo is lost when it comes back. Taking the photo with the phone's own camera first and then choosing it from the
+// gallery avoids that. The gallery picker hands the file to the same code as the camera button.
+function addGalleryButtons(root) {
+  root.querySelectorAll('input[type="file"][capture]:not([data-gal])').forEach((cam) => {
+    cam.dataset.gal = "1";
+    if (!cam.id) return;
+    const gal = document.createElement("input");
+    gal.type = "file"; gal.accept = cam.accept; gal.className = "hidden"; gal.id = cam.id + "Gal";
+    const lbl = document.createElement("label");
+    lbl.className = "btn light small galbtn"; lbl.htmlFor = gal.id; lbl.textContent = "🖼 From gallery";
+    cam.after(gal); cam.after(lbl);
+    gal.addEventListener("change", (e) => {
+      if (!gal.files || !gal.files.length) return;
+      const fake = { target: gal, currentTarget: gal, preventDefault() {} };
+      if (typeof cam.onchange === "function") cam.onchange(fake);
+      else cam.dispatchEvent(Object.assign(new Event("change"), {}));
+    });
+  });
+}
+new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.querySelectorAll) addGalleryButtons(n); })
+  .observe(document.body, { childList: true, subtree: true });
+addGalleryButtons(document);
