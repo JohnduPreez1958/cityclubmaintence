@@ -371,3 +371,10 @@ main:has(.board) { max-width: 1500px; }
 .bcard.ghost { position: fixed; z-index: 50; pointer-events: none; opacity: .9; box-shadow: 0 8px 20px rgba(0,0,0,.2); transform: rotate(2deg); cursor: grabbing; }
 
 .galbtn { margin-left: 6px; }
+
+/* already reported for this room */
+.samebox { border: 2px solid var(--gold, #c9a227); background: #fffbea; margin-top: 8px; }
+.samejob { display: flex; gap: 8px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line, #eee); }
+.samejob img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; flex: 0 0 auto; }
+.samejob .btn { margin-top: 6px; }
+.alsobox { border: 2px solid var(--green, #2e7d32); margin-bottom: 10px; }
