@@ -378,3 +378,6 @@ main:has(.board) { max-width: 1500px; }
 .samejob img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; flex: 0 0 auto; }
 .samejob .btn { margin-top: 6px; }
 .alsobox { border: 2px solid var(--green, #2e7d32); margin-bottom: 10px; }
+
+.dupbtn { margin: 6px 0 10px; border-color: var(--gold, #c9a227); }
+.dupgroup { margin-bottom: 10px; }

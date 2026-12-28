@@ -1091,6 +1091,7 @@ function renderAll() {
       <div class="stat"><b>${doneWeek}</b><span>Fixed this week</span></div>
     </div>
     <p class="muted" style="font-size:14px;margin:4px">Open jobs per person — ${perPerson}</p>
+    ${state.user.role === "manager" && dupGroups().length ? `<button class="btn light block dupbtn" id="dupCheck">🔁 Possible duplicates: <b>${dupGroups().length}</b> room${dupGroups().length === 1 ? "" : "s"} with more than one open job — check them</button>` : ""}
     <div class="filters">
       <select id="fStatus">
         ${[["active", "Open jobs"], ["open", "Not started"], ["in_progress", "Busy"], ["waiting", "Waiting"], ["done", "Fixed (last 14 days)"]]
@@ -1101,10 +1102,55 @@ function renderAll() {
         ${cfg.team.map((t) => `<option value="${t.id}" ${fl.person === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
     </div>
     ${list(shown, "Nothing here.")}`;
+  if ($("#dupCheck")) $("#dupCheck").onclick = () => showDuplicates();
   $("#fStatus").onchange = (e) => { fl.status = e.target.value; renderAll(); };
   $("#fBuilding").onchange = (e) => { fl.building = e.target.value; renderAll(); };
   $("#fPerson").onchange = (e) => { fl.person = e.target.value; renderAll(); };
   wireCards();
+}
+
+// ---------- possible duplicates: open jobs for the same room (same building, same room number)
+// "12 Braemer" and "12" count as the same room: the room's numbers are compared, or its words when it has no number.
+const roomCore = (r) => { const n = String(r || "").match(/\d+/g); return n ? n.join("-") : String(r || "").toLowerCase().replace(/[^a-z]/g, ""); };
+function dupSeen() { try { return JSON.parse(localStorage.getItem("ccm-notdup") || "[]"); } catch { return []; } }
+function dupGroups() {
+  const groups = {};
+  for (const j of state.jobs) {
+    if (!isActive(j) || j.category === "missing" || !roomCore(j.room)) continue;
+    (groups[j.building + "|" + roomCore(j.room)] = groups[j.building + "|" + roomCore(j.room)] || []).push(j);
+  }
+  const seen = new Set(dupSeen());
+  return Object.values(groups).filter((g) => g.length > 1)
+    .map((g) => g.sort((a, b) => a.createdAt - b.createdAt))
+    .filter((g) => !seen.has(g.map((j) => j.id).sort().join(",")))
+    .sort((a, b) => b.some((j) => j.blocking) - a.some((j) => j.blocking) || b.length - a.length);
+}
+function showDuplicates() {
+  const gs = dupGroups();
+  if (!gs.length) { $("#sheet").classList.add("hidden"); toast("No possible duplicates left ✓"); return renderAll(); }
+  const line = (j, first) => `<div class="samejob">${j.photos && j.photos[0] ? `<img src="${smallUrl(j.photos[0])}" alt="" loading="lazy">` : ""}<div style="flex:1">
+      <b>${esc(catLabel(j.category))}</b>${j.blocking ? ` <span class="badge b-out">Out of order</span>` : ""} — “${esc((j.description || "").slice(0, 110))}”
+      <div class="small-note">${esc(j.room)} · ${ago(j.createdAt)} by ${esc(j.createdBy || "")} · ${esc(statusLabel(j))}${j.assignee ? ` · ${esc(teamName(j.assignee))}` : ""}${j.also && j.also.length ? ` · reported ${j.also.length + 1}×` : ""}</div>
+      ${first ? `<div class="small-note"><b>Oldest report — the others can be joined to this one</b></div>` : `<button class="btn green small" data-join="${j.id}" data-into="${first === false ? "" : ""}">Same problem as the first — join</button>`}</div></div>`;
+  openSheet(`<h2>Possible duplicates</h2>
+    <p class="muted" style="margin-top:-6px">Rooms with more than one open job. If it is the same problem, join it to the oldest job: the report and photos move onto it and the extra job closes. If they are different problems, tap <b>Not duplicates</b>.</p>
+    ${gs.map((g, gi) => `<div class="card dupgroup"><b>${esc(g[0].building)} · ${esc(g[0].room)}</b> <span class="muted">(${g.length} open jobs)</span>
+      ${g.map((j, i) => line(j, i === 0).replace('data-into=""', `data-into="${g[0].id}"`)).join("")}
+      <button class="btn light small" data-notdup="${gi}" style="margin-top:6px">Not duplicates — different problems</button></div>`).join("")}
+    <button class="btn light block" data-close style="margin-top:10px">Close</button>`, (sh) => {
+    sh.querySelectorAll("[data-join]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`jobs/${b.dataset.join}/update`, { method: "POST", body: { action: "duplicate", of: b.dataset.into } });
+        await loadJobs(); toast("Joined"); showDuplicates();
+      } catch (e) { toast(e.message); b.disabled = false; }
+    }));
+    sh.querySelectorAll("[data-notdup]").forEach((b) => (b.onclick = () => {
+      const g = gs[+b.dataset.notdup];
+      try { localStorage.setItem("ccm-notdup", JSON.stringify([...dupSeen(), g.map((j) => j.id).sort().join(",")].slice(-200))); } catch {}
+      showDuplicates();
+    }));
+  });
 }
 
 // ---------- daily report
