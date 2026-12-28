@@ -2106,3 +2106,38 @@ function addGalleryButtons(root) {
 new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.querySelectorAll) addGalleryButtons(n); })
   .observe(document.body, { childList: true, subtree: true });
 addGalleryButtons(document);
+
+// ---------- pick up a new version of the app by itself.
+// Phones keep the app open all day, so they would keep the old version. Every few minutes (and when the app comes
+// back on screen) it checks whether a new version was put live; if so it reloads — but never while something is
+// being typed or a pop-up is open: then it shows a "tap to update" bar instead.
+(function autoUpdate() {
+  const mine = (document.querySelector('script[src*="app.js"]') || {}).getAttribute?.("src") || "";
+  if (!mine.includes("?v=")) return;
+  let bar = null;
+  const busy = () => {
+    const sh = document.getElementById("sheet");
+    if (sh && !sh.classList.contains("hidden")) return true;
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+    return [...document.querySelectorAll("#app textarea, #app input[type=text], #app input:not([type])")].some((x) => x.value && x.value.trim());
+  };
+  const check = async () => {
+    if (document.hidden) return;
+    try {
+      const html = await (await fetch("/?check=" + Date.now(), { cache: "no-store" })).text();
+      const m = html.match(/src="([^"]*app\.js\?v=[^"]*)"/);
+      if (!m || m[1] === mine) return;
+      if (!busy()) return location.reload();
+      if (!bar) {
+        bar = document.createElement("button");
+        bar.className = "updatebar";
+        bar.textContent = "A new version of the app is ready — tap to update";
+        bar.onclick = () => location.reload();
+        document.body.appendChild(bar);
+      }
+    } catch { /* offline: try again later */ }
+  };
+  setInterval(check, 3 * 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+})();
