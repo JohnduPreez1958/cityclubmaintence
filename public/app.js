@@ -33,7 +33,7 @@ async function api(path, opts = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && path !== "login") { logout(); throw new Error("Please log in again"); }
-  if (!res.ok) throw new Error(data.error || "Something went wrong");
+  if (!res.ok) { const e = new Error(data.error || "Something went wrong"); e.data = data; throw e; }
   return data;
 }
 function toast(msg) {
@@ -493,13 +493,19 @@ function renderReport() {
   const missing = f.category === "missing";
   f.photos = f.photos || [];
 
+  const alsoJob = f.alsoOf && state.jobs.find((j) => j.id === f.alsoOf && isActive(j));
+  if (f.alsoOf && !alsoJob) f.alsoOf = null;
   $("#app").innerHTML = `
     <h2>Report a problem</h2>
+    ${alsoJob ? `<div class="goes-to alsobox"><b>Adding to a job that is already reported:</b><br>${esc(alsoJob.building)} ${esc(alsoJob.room)} — ${esc(catLabel(alsoJob.category))}: “${esc((alsoJob.description || "").slice(0, 120))}” · reported ${ago(alsoJob.createdAt)} by ${esc(alsoJob.createdBy || "")}
+      <br><span class="small-note">Your note and photos are added to that job — no second job is made.</span>
+      <br><button type="button" class="btn light small" id="notSame" style="margin-top:6px">Not the same problem — report it as new</button></div>` : ""}
     <label class="f">Building</label>
     <div class="chips">${cfg.buildings.map((b) => `<button type="button" class="chip ${f.building === b ? "on" : ""}" data-b="${esc(b)}">${esc(b)}</button>`).join("")}</div>
 
     <label class="f" for="room">Room number or area</label>
     <input id="room" class="t" placeholder="e.g. 304, or Lobby" value="${esc(f.room)}" maxlength="30">
+    <div id="samePanel">${samePanelHtml(f)}</div>
 
     <label class="f">What is broken?</label>
     <div class="grid2">${cfg.categories.map((c) => `<button type="button" class="opt ${f.category === c.id ? "on" : ""}" data-c="${c.id}">${esc(c.label)}</button>`).join("")}</div>
@@ -542,10 +548,15 @@ function renderReport() {
     </div>` : ""}
 
     <p id="formErr" style="color:var(--red);min-height:1.2em;margin:12px 4px"></p>
-    <button id="send" class="btn gold block">Send report</button>
+    <button id="send" class="btn gold block">${f.alsoOf ? "Add my report to this job" : "Send report"}</button>
   `;
 
   const keep = () => { f.room = $("#room").value; f.description = $("#desc").value; };
+  // open jobs for this room update as the room number is typed
+  $("#room").addEventListener("input", () => { f.room = $("#room").value; $("#samePanel").innerHTML = samePanelHtml(f); wireSame(); });
+  const wireSame = () => document.querySelectorAll("[data-same]").forEach((b) => (b.onclick = () => { keep(); f.alsoOf = b.dataset.same; renderReport(); window.scrollTo(0, 0); }));
+  wireSame();
+  if ($("#notSame")) $("#notSame").onclick = () => { keep(); f.alsoOf = null; f.newAnyway = true; renderReport(); };
   // a person the manager picked under "Send to" stays picked; otherwise the suggestion follows the building and job
   document.querySelectorAll("[data-b]").forEach((b) => (b.onclick = () => { keep(); f.building = b.dataset.b; if (!f.picked) f.assignee = undefined; renderReport(); }));
   document.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => {
@@ -607,6 +618,20 @@ function renderReport() {
     }
     if (f.photos.some((p) => p.failed)) return (errEl.textContent = "A photo didn't send — tap Retry on it, or remove it.");
     f.photos = f.photos.filter((p) => p.key);
+    if (f.alsoOf) {
+      if (!f.photos.length && f.description.trim().length < 3) return (errEl.textContent = "Add a photo or a short note.");
+      $("#send").disabled = true;
+      try {
+        const { job } = await api(`jobs/${f.alsoOf}/update`, { method: "POST", body: { action: "also", note: f.description, photos: f.photos.map((p) => p.key), blocking: f.blocking === true } });
+        state.jobs = state.jobs.map((j) => (j.id === job.id ? job : j));
+        state.form = null;
+        $("#app").innerHTML = `<div class="ok-box"><div class="tick">✓</div><h2>Added to the existing job</h2>
+          <p>${esc(job.building)} · ${esc(job.room)} — ${esc(catLabel(job.category))}</p><p>Thank you — it was already reported, so no second job was made. Your note and photos are on it.</p>
+          <button class="btn light" id="another" style="margin-top:16px">Report another</button></div>`;
+        $("#another").onclick = () => { state.form = null; render(); };
+      } catch (err) { errEl.textContent = err.message; $("#send").disabled = false; }
+      return;
+    }
     if (!f.building) return (errEl.textContent = "Choose the building.");
     if (!f.room.trim()) return (errEl.textContent = "Enter the room number or area.");
     if (!f.category) return (errEl.textContent = "Choose what is broken.");
@@ -620,7 +645,23 @@ function renderReport() {
       const body = { building: f.building, room: f.room, category: f.category, blocking: f.blocking, description: f.description, photos: f.photos.map((p) => p.key), videos: (f.videos || []).map((v) => v.key) };
       if (missing) body.supervisor = f.supervisor;
       else if (isMgr) body.assignee = assignee || "";
-      const { job } = await api("jobs", { method: "POST", body });
+      if (f.newAnyway) body.newAnyway = true;
+      let job;
+      try { ({ job } = await api("jobs", { method: "POST", body })); }
+      catch (e) {
+        if (!(e.data && e.data.same)) throw e;
+        // already reported: show it and ask
+        const same = e.data.same.map((x) => state.jobs.find((j) => j.id === x.id)).filter(Boolean);
+        errEl.innerHTML = `<b>This problem is already reported for ${esc(f.building)} ${esc(f.room)}:</b>
+          ${same.map((j) => `<div class="samejob">${esc(catLabel(j.category))}: “${esc((j.description || "").slice(0, 120))}” · ${ago(j.createdAt)} by ${esc(j.createdBy || "")} · ${esc(statusLabel(j))}
+            <br><button type="button" class="btn green small" data-same2="${j.id}">Same problem — add my report to it</button></div>`).join("")}
+          <button type="button" class="btn light small" id="sendNew" style="margin-top:6px">No, it is a different problem — send as new</button>`;
+        errEl.scrollIntoView({ block: "center", behavior: "smooth" });
+        errEl.querySelectorAll("[data-same2]").forEach((b) => (b.onclick = () => { f.alsoOf = b.dataset.same2; $("#send").onclick(); }));
+        $("#sendNew").onclick = () => { f.newAnyway = true; $("#send").onclick(); };
+        $("#send").disabled = false;
+        return;
+      }
       if (job.category === "missing") (state.missing = state.missing || []).unshift(job); else state.jobs.unshift(job);
       state.form = f.picked ? { ...freshForm(), building: "" } : null; // keeps "Send to" for the next report
       renderSent(job);
@@ -630,6 +671,20 @@ function renderReport() {
     }
   };
 }
+
+// open jobs already reported for the room being typed (same building)
+const roomKey = (r) => String(r || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function samePanelHtml(f) {
+  if (f.alsoOf || !f.building || !roomKey(f.room)) return "";
+  const list = state.jobs.filter((j) => isActive(j) && j.building === f.building && roomKey(j.room) === roomKey(f.room));
+  if (!list.length) return "";
+  return `<div class="card samebox"><b>Already reported for ${esc(f.building)} ${esc(f.room)} — is yours one of these?</b>
+    ${list.map((j) => `<div class="samejob">${j.photos && j.photos[0] ? `<img src="${smallUrl(j.photos[0])}" alt="" loading="lazy">` : ""}<div><b>${esc(catLabel(j.category))}</b> — “${esc((j.description || "").slice(0, 100))}”
+      <div class="small-note">${ago(j.createdAt)} by ${esc(j.createdBy || "")} · ${esc(statusLabel(j))}${j.assignee ? ` · ${esc(teamName(j.assignee))}` : ""}${j.also && j.also.length ? ` · reported ${j.also.length + 1}×` : ""}</div>
+      <button type="button" class="btn green small" data-same="${j.id}">Same problem — add to this one</button></div></div>`).join("")}
+    <p class="small-note" style="margin:6px 0 0">Something else in this room? Just carry on below.</p></div>`;
+}
+const statusLabel = (j) => ({ open: "not started", in_progress: "being fixed", waiting: "waiting", done: "fixed" })[j.status] || j.status;
 
 function renderSent(job) {
   const who = job.assignee ? teamName(job.assignee) : null;
@@ -669,7 +724,7 @@ function jobCard(j) {
         <div class="where">${esc(j.building)} · ${esc(j.room)}</div>
         <div class="what">${esc(catLabel(j.category))}</div>
       </div>
-      <div class="muted" style="font-size:13px;white-space:nowrap">${ago(j.createdAt)}</div>
+      <div class="muted" style="font-size:13px;white-space:nowrap">${ago(j.createdAt)}${j.also && j.also.length ? `<br><span class="badge b-time">reported ${j.also.length + 1}×</span>` : ""}</div>
     </div>
     <div class="badges">
       ${j.blocking && j.status !== "done" ? `<span class="badge b-out">Room out of order</span>` : ""}
@@ -681,11 +736,11 @@ function jobCard(j) {
     </div>
     ${j.description ? `<div class="desc">${esc(j.description)}</div>` : ""}
     ${j.photo || j.afterPhoto ? `<div class="thumbs">
-      ${(j.photos && j.photos.length ? j.photos : [j.photo]).filter(Boolean).map((k) => thumbImg(k, "Problem photo")).join("")}
+      ${[...(j.photos && j.photos.length ? j.photos : [j.photo]), ...(j.also || []).flatMap((a) => a.photos || [])].filter(Boolean).map((k) => thumbImg(k, "Problem photo")).join("")}
       ${(j.videos || []).map((k) => `<button class="vbtn" data-video="${k}">▶ Video</button>`).join("")}
       ${j.afterPhoto ? thumbImg(j.afterPhoto, "After photo") : ""}
     </div>` : ""}
-    <div class="meta">Reported by ${esc(j.createdBy)}${j.status === "done" ? ` · fixed by ${esc(j.doneBy)} ${ago(j.doneAt)}` : ""}</div>
+    <div class="meta">Reported by ${esc(j.createdBy)}${j.duplicateOf ? ` · closed ${ago(j.doneAt)} — same problem as another job` : j.status === "done" ? ` · fixed by ${esc(j.doneBy)} ${ago(j.doneAt)}` : ""}</div>
     <details class="hist"><summary>History (${j.history.length})</summary><ul>
       ${j.history.map((h) => `<li>${new Date(h.at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} — <b>${esc(h.by)}</b>: ${esc(h.text)}</li>`).join("")}
     </ul></details>
@@ -779,6 +834,13 @@ async function onAction(job, act) {
           <button type="button" class="opt good ${!job.blocking ? "on" : ""}" data-blk="0">Can be sold</button>
           <button type="button" class="opt bad ${job.blocking ? "on" : ""}" data-blk="1">Out of order</button>
         </div><p></p>
+        ${job.status !== "done" ? (() => {
+          const others = state.jobs.filter((x) => x.id !== job.id && isActive(x) && x.building === job.building)
+            .sort((a, b) => (roomKey(b.room) === roomKey(job.room)) - (roomKey(a.room) === roomKey(job.room)) || a.createdAt - b.createdAt);
+          return others.length ? `<label class="f" for="mDup">Same problem as another job?</label>
+          <select id="mDup" class="t"><option value="">No</option>${others.map((x) => `<option value="${x.id}">${esc(x.room)} — ${esc(catLabel(x.category))}: ${esc((x.description || "").slice(0, 50))} (${ago(x.createdAt)})</option>`).join("")}</select>
+          <p class="small-note muted">Choosing one closes this job and puts its report and photos on that job.</p>` : "";
+        })() : ""}
         <div class="row">
           ${job.status === "done" ? `<button class="btn light" id="mReopen">Reopen job</button>` : ""}
           <button class="btn light" data-close>Close</button>
@@ -792,6 +854,10 @@ async function onAction(job, act) {
         if ($("#mReopen")) $("#mReopen").onclick = async () => { try { await doUpdate(job, { action: "reopen" }); } catch (e) { toast(e.message); } };
         $("#mSave").onclick = async () => {
           try {
+            if ($("#mDup") && $("#mDup").value) {
+              await doUpdate(job, { action: "duplicate", of: $("#mDup").value });
+              await loadJobs(); toast("Joined to the other job"); $("#sheet").classList.add("hidden"); return render();
+            }
             const a = $("#mAssign").value || null;
             const t = +$("#mTime").value;
             if (a !== (job.assignee || null)) await doUpdate(job, { action: "assign", assignee: a || "" });
@@ -845,7 +911,7 @@ function handyCard(j, opts = {}) {
       <span class="badge b-time">~${fmtH(jobMins(j))}</span>
     </div>
     ${j.description ? `<div class="desc">${esc(j.description)}</div>` : ""}
-    ${j.photo ? `<div class="thumbs">${(j.photos && j.photos.length ? j.photos : [j.photo]).map((k) => thumbImg(k, "Problem photo")).join("")}${(j.videos || []).map((k) => `<button class="vbtn" data-video="${k}">▶ Video</button>`).join("")}</div>` : ""}
+    ${j.photo ? `<div class="thumbs">${[...(j.photos && j.photos.length ? j.photos : [j.photo]), ...(j.also || []).flatMap((a) => a.photos || [])].filter(Boolean).map((k) => thumbImg(k, "Problem photo")).join("")}${(j.videos || []).map((k) => `<button class="vbtn" data-video="${k}">▶ Video</button>`).join("")}</div>` : ""}
     ${primary}
     ${more}
   </div>`;
@@ -877,7 +943,7 @@ function renderMine() {
   const waiting = state.jobs.filter((j) => j.status === "waiting" && j.assignee === me);
   const unassigned = state.jobs.filter((j) => isActive(j) && !j.assignee).sort((a, b) => (myBuildings.includes(b.building) - myBuildings.includes(a.building)) || byPriority(a, b));
   const now = new Date();
-  const doneToday = state.jobs.filter((j) => j.status === "done" && j.assignee === me && j.doneAt && sameDay(j.doneAt, now));
+  const doneToday = state.jobs.filter((j) => j.status === "done" && !j.duplicateOf && j.assignee === me && j.doneAt && sameDay(j.doneAt, now));
   const off = offOn(me, now);
   const groups = {};
   for (const j of planned) (groups[plan.jobDay[j.id] ?? 0] = groups[plan.jobDay[j.id] ?? 0] || []).push(j);
@@ -1007,7 +1073,7 @@ function renderAll() {
   const active = state.jobs.filter(isActive);
   const outRooms = new Set(active.filter((j) => j.blocking).map((j) => j.building + "|" + j.room)).size;
   const weekAgo = Date.now() - 7 * 864e5;
-  const doneWeek = state.jobs.filter((j) => j.status === "done" && j.doneAt > weekAgo).length;
+  const doneWeek = state.jobs.filter((j) => j.status === "done" && !j.duplicateOf && j.doneAt > weekAgo).length;
   const unassigned = active.filter((j) => !j.assignee).length;
 
   let shown = state.jobs.filter((j) => (fl.status === "active" ? isActive(j) : fl.status === "done" ? !isActive(j) : j.status === fl.status));
@@ -1064,7 +1130,7 @@ function budgetFor(id, d) {
   }
   return d > now ? 0 : (end - start) * 60;
 }
-function fixedOn(id, d) { return (state.allJobs || state.jobs).filter((j) => j.status === "done" && j.assignee === id && j.doneAt && sameDay(j.doneAt, d)); }
+function fixedOn(id, d) { return (state.allJobs || state.jobs).filter((j) => j.status === "done" && !j.duplicateOf && j.assignee === id && j.doneAt && sameDay(j.doneAt, d)); }
 function perfRange(id, from, to) {
   let budget = 0, done = 0, jobs = 0;
   for (const d = new Date(from); d <= to; d.setDate(d.getDate() + 1)) {
@@ -1403,7 +1469,7 @@ function renderCalendar() {
   const blocksFor = (w) => {
     const out = [];
     // fixed jobs on that day, ending when they were marked fixed
-    for (const j of state.jobs.filter((x) => x.status === "done" && x.assignee === w.id && x.doneAt && sameDay(x.doneAt, day))) {
+    for (const j of state.jobs.filter((x) => x.status === "done" && !x.duplicateOf && x.assignee === w.id && x.doneAt && sameDay(x.doneAt, day))) {
       const t = new Date(j.doneAt), e = t.getHours() * 60 + t.getMinutes();
       const m = Math.min(jobMins(j), 240);
       out.push({ job: j, start: Math.max(start * 60, e - m), mins: Math.max(20, Math.min(m, e - start * 60)) });
